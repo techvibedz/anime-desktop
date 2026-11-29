@@ -302,9 +302,11 @@ export function Layout() {
 
       <main className={`min-h-screen ${mainPs} transition-[padding] duration-200 ${manga ? "bg-m-paper" : ""}`}>
         {!manga && (
+          // `lg-bar-glass` (scrolled) switches off the redundant inner glass of
+          // the `lg-in-bar` controls; see the note in global.css.
           <header
             className={`sticky top-0 z-sticky -mb-16 flex h-16 items-center gap-3 px-8 transition-colors duration-200 ${
-              scrolled ? "lg lg-dark !rounded-none !border-x-0 !border-t-0" : "bg-gradient-to-b from-bg/80 to-transparent"
+              scrolled ? "lg lg-dark lg-bar-glass !rounded-none !border-x-0 !border-t-0" : "bg-gradient-to-b from-bg/80 to-transparent"
             }`}
           >
             {canGoBack && (
@@ -313,7 +315,7 @@ export function Layout() {
                 onClick={() => (window.history.length > 1 ? navigate(-1) : navigate("/"))}
                 aria-label={t.back}
                 title={t.back}
-                className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full lg lg-refract lg-hover text-white"
+                className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full lg lg-refract lg-hover lg-in-bar lg-in-bar text-white"
               >
                 <Icon d={ICONS.back} size={18} stroke={2.2} />
               </button>
@@ -330,7 +332,7 @@ export function Layout() {
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={t.searchPlaceholderShort}
                   aria-label={t.search}
-                  className="lg h-10 w-full rounded-full pe-14 ps-10 text-sm text-white outline-none transition-colors placeholder:text-text-muted focus:border-accent/60"
+                  className="lg lg-in-bar h-10 w-full rounded-full pe-14 ps-10 text-sm text-white outline-none transition-colors placeholder:text-text-muted focus:border-accent/60"
                 />
                 <kbd className="pointer-events-none absolute inset-y-0 end-3 my-auto flex h-6 items-center rounded-md border border-white/10 px-1.5 font-display text-[10px] text-text-muted">
                   Ctrl K
@@ -345,7 +347,7 @@ export function Layout() {
                 disabled={refreshing}
                 aria-label={t.refresh}
                 title={t.refresh}
-                className="relative flex h-10 w-10 items-center justify-center rounded-full lg lg-refract lg-hover text-white disabled:opacity-60"
+                className="relative flex h-10 w-10 items-center justify-center rounded-full lg lg-refract lg-hover lg-in-bar lg-in-bar text-white disabled:opacity-60"
               >
                 <span className={refreshing ? "animate-spin" : ""}><Icon d={ICONS.refresh} size={18} /></span>
               </button>
@@ -353,7 +355,7 @@ export function Layout() {
                 to="/notifications"
                 aria-label={t.notifications}
                 title={t.notifications}
-                className="relative flex h-10 w-10 items-center justify-center rounded-full lg lg-refract lg-hover text-white"
+                className="relative flex h-10 w-10 items-center justify-center rounded-full lg lg-refract lg-hover lg-in-bar lg-in-bar text-white"
               >
                 <Icon d={ICONS.bell} size={18} />
                 {unread > 0 && (
@@ -368,7 +370,7 @@ export function Layout() {
                   type="button"
                   onClick={() => setShowMenu((v) => !v)}
                   aria-label={t.profileTitle}
-                  className="relative flex h-10 items-center gap-2 rounded-full lg lg-refract lg-hover p-1 pe-1 ps-1"
+                  className="relative flex h-10 items-center gap-2 rounded-full lg lg-refract lg-hover lg-in-bar lg-in-bar p-1 pe-1 ps-1"
                 >
                   <span className="flex h-8 w-8 items-center justify-center overflow-hidden rounded-full bg-accent text-sm font-bold text-on-accent">
                     {avatar ? <img src={avatar} alt="" className="h-8 w-8 object-cover" /> : initial}
