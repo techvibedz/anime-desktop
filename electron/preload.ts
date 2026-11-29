@@ -104,6 +104,10 @@ contextBridge.exposeInMainWorld("pantoufa", {
   // anime4up episode pages directly instead of rendering them headless.
   fetchHtml: (url: string, referer?: string, opts?: { attempts?: number; timeoutMs?: number; accept?: string }) =>
     ipcRenderer.invoke("pantoufa:fetch-html", { url, referer, ...opts }) as Promise<string | null>,
+  // anime4up: resolve hashed data-watch server ids to embed URLs (main process,
+  // needs the live mirror's Origin).
+  up4ResolveWatch: (opts: { episodeUrl: string; ep: string; ids: string[] }) =>
+    ipcRenderer.invoke("pantoufa:up4-resolve-watch", opts) as Promise<(string | null)[]>,
   // Privileged JSON/text fetch (AniList, translate) from the main process.
   fetchJson: (opts: { url: string; method?: string; body?: string; headers?: Record<string, string> }) =>
     ipcRenderer.invoke("pantoufa:fetch-json", opts) as Promise<string | null>,

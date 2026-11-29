@@ -4671,6 +4671,72 @@ app.whenReady().then(() => {
     return html ? canonicalizeUp4Html(html) : html;
   });
 
+  // anime4up hashed servers (2026-11-29). data-watch no longer holds embed
+  // URLs: each server is an opaque 64-hex id the site's player resolves with
+  //   POST <episode page>?a4sl_media=1   ep=<episodeId>&kind=watch&id=<hex>
+  // → {"play": embedUrl}. The endpoint checks Origin/Referer against the LIVE
+  // mirror host ({"message":"Origin not allowed"} for w1.anime4up.rest), so
+  // the POST goes to the mirror noted by noteUp4Mirror (learned from the 307
+  // on the page GET, or here if it isn't known yet). Returned URLs are
+  // canonicalized to w1.anime4up.rest like every other anime4up link we hand
+  // the renderer. Null entries = that id didn't resolve.
+  ipcMain.handle("pantoufa:up4-resolve-watch", async (
+    _evt,
+    opts: { episodeUrl: string; ep: string; ids: string[] },
+  ): Promise<(string | null)[]> => {
+    const ids = (opts.ids || []).filter((id) => /^[a-f0-9]{64}$/.test(id)).slice(0, 40);
+    if (!ids.length || !/^\d+$/.test(String(opts.ep || ""))) return ids.map(() => null);
+    let pageUrl: string;
+    try {
+      if (!up4ActiveMirror) {
+        const probe = await net.fetch(opts.episodeUrl, { method: "HEAD", redirect: "follow" }).catch(() => null);
+        if (probe?.url) noteUp4Mirror(opts.episodeUrl, probe.url);
+      }
+      pageUrl = up4FetchUrl(opts.episodeUrl).split(/[?#]/)[0];
+    } catch {
+      return ids.map(() => null);
+    }
+    const origin = new URL(pageUrl).origin;
+    const init = (id: string) => ({
+      method: "POST",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+        Origin: origin,
+        Referer: pageUrl,
+      },
+      body: `ep=${encodeURIComponent(opts.ep)}&kind=watch&id=${id}`,
+    });
+    const playFrom = async (res: Response | null): Promise<string | null> => {
+      if (!res?.ok) return null;
+      try {
+        const play = (JSON.parse(await res.text()) as { play?: unknown })?.play;
+        return typeof play === "string" && /^https?:\/\//i.test(play) ? canonicalizeUp4Html(play) : null;
+      } catch {
+        return null;
+      }
+    };
+    const resolveOne = async (id: string): Promise<string | null> => {
+      // Node's client first: Chromium's net.fetch strips the Origin/Referer this
+      // endpoint keys on (verified: every id came back null through it). net.fetch
+      // stays as the fallback for networks that DNS-block the mirror (DoH path).
+      const viaNode = await playFrom(await fetch(`${pageUrl}?a4sl_media=1`, { ...init(id), signal: AbortSignal.timeout(9000) }).catch(() => null));
+      if (viaNode) return viaNode;
+      return playFrom(await net.fetch(`${pageUrl}?a4sl_media=1`, { ...init(id), signal: AbortSignal.timeout(9000) }).catch(() => null));
+    };
+    // 4 at a time: a 16-server burst invites a 429, serial adds seconds.
+    const out: (string | null)[] = ids.map(() => null);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
+      while (next < ids.length) {
+        const i = next++;
+        out[i] = await resolveOne(ids[i]);
+      }
+    }));
+    return out;
+  });
+
   async function fetchHtmlOnce(opts: FetchHtmlOpts): Promise<string | null> {
     // anime3rb's edge does NOT 404 unknown paths — it TARPITS them (the
     // connection hangs until our timeout), and a burst of stalled probes gets

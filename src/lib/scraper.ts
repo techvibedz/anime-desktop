@@ -251,10 +251,64 @@ function parseUp4Servers(html: string): RawServer[] {
   return out;
 }
 
+/* anime4up hashed servers (2026-11-29): data-watch now carries an opaque
+ * 64-hex id instead of the embed URL. The main process resolves the ids via
+ * the site's own POST endpoint (pantoufa:up4-resolve-watch, needs the live
+ * mirror's Origin). Same parse as mobile lib/scraper/direct.ts. */
+export function parseUp4HashedEntries(html: string): { token: string; name: string }[] {
+  let scope = html;
+  const segStart = html.indexOf('id="episode-servers"');
+  if (segStart >= 0) {
+    const segEnd = html.indexOf("</ul>", segStart);
+    if (segEnd > segStart) scope = html.slice(segStart, segEnd);
+  }
+  const out: { token: string; name: string }[] = [];
+  const seen = new Set<string>();
+  const re = /<li[^>]*\sdata-watch=["']([a-f0-9]{64})["'][^>]*>\s*<a[^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(scope))) {
+    if (seen.has(m[1])) continue;
+    seen.add(m[1]);
+    // The <a> also holds a quality badge and a "featured" star label.
+    const named = m[2].match(/watch-server-name[^>]*>([^<]+)</i)?.[1];
+    const name = htmlDecodeCard((named ?? m[2].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim()) || `Server ${out.length + 1}`;
+    out.push({ token: m[1], name });
+  }
+  return out;
+}
+
+export function parseUp4EpisodeId(html: string): string | null {
+  return html.match(/\bepisodeId\s*=\s*["']?(\d+)/)?.[1] ?? null;
+}
+
+async function resolveUp4HashedServers(html: string, episodeUrl: string): Promise<RawServer[]> {
+  const entries = parseUp4HashedEntries(html);
+  const ep = parseUp4EpisodeId(html);
+  if (!entries.length || !ep || !window.pantoufa.up4ResolveWatch) return [];
+  const urls = await window.pantoufa.up4ResolveWatch({ episodeUrl, ep, ids: entries.map((e) => e.token) }).catch(() => []);
+  const out: RawServer[] = [];
+  const seen = new Set<string>();
+  entries.forEach((entry, i) => {
+    const raw = urls[i];
+    if (!raw) return;
+    const src = normalizeEmbedUrl(raw);
+    if (seen.has(src)) return;
+    seen.add(src);
+    out.push({ id: String(out.length), name: entry.name, iframeUrl: src, provider: classifyProvider(src, entry.name) });
+  });
+  return out;
+}
+
+/** Static server list, falling back to the hashed-id resolve (current layout). */
+async function up4ServersFromHtml(html: string, episodeUrl: string): Promise<RawServer[]> {
+  const plain = parseUp4Servers(html);
+  return plain.length ? plain : resolveUp4HashedServers(html, episodeUrl);
+}
+
 export async function scrapeAnime4upServersDirect(episodeUrl: string): Promise<RawServer[]> {
   const html = await window.pantoufa.fetchHtml?.(episodeUrl, UP4_BASE + "/");
   if (!html) return [];
-  return parseUp4Servers(html);
+  return up4ServersFromHtml(html, episodeUrl);
 }
 
 // ── witanime direct server decode ──
@@ -417,7 +471,7 @@ export async function scrapeAnime4upEpisodePageDirect(
 ): Promise<{ servers: RawServer[]; episodeTitle: string; animeTitle: string } | null> {
   const html = await window.pantoufa.fetchHtml?.(episodeUrl, UP4_BASE + "/");
   if (!html) return null;
-  const servers = parseUp4Servers(html);
+  const servers = await up4ServersFromHtml(html, episodeUrl);
   if (servers.length === 0) return null;
   const { episodeTitle, animeTitle } = parseAnime4upEpisodeTitles(html);
   return { servers, episodeTitle, animeTitle };
@@ -1621,21 +1675,34 @@ function parseAnime4upCards(
   return out;
 }
 
-// The anime4up current-season catalogue, scraped directly. The site's main menu
-// links the live season page (e.g. "ربيع 2026" → /anime-season/<slug>/), and the
-// site's notion of "current" tracks the airing calendar, so read the link off
-// the home page rather than constructing the slug.
+// The anime4up current-season catalogue, scraped directly. The home page used
+// to link the live season (e.g. "ربيع 2026" → /anime-season/<slug>/); since
+// 2026-11 it no longer does, but the archive pages are still served. Try the
+// home link first (in case it returns), then the date-derived slug for this
+// season and the previous one (the new season's page is sparse at first).
 export async function fetchAnime4upSeasonListing(): Promise<
   { title: string; href: string; image: string | null; type: string | null }[] | null
 > {
   const home = await window.pantoufa.fetchHtml?.(UP4_BASE + "/", UP4_BASE + "/");
-  if (!home) return null;
-  const m = home.match(/href=["'](https?:\/\/[^"']*\/anime-season\/[^"']+)["']/i);
-  if (!m) return null;
-  const html = await window.pantoufa.fetchHtml?.(m[1], UP4_BASE + "/");
-  if (!html) return null;
-  const cards = parseAnime4upCards(html);
-  return cards.length ? cards : null;
+  const linked = home?.match(/href=["'](https?:\/\/[^"']*\/anime-season\/[^"']+)["']/i)?.[1];
+  for (const url of [...(linked ? [linked] : []), ...anime4upSeasonUrls(new Date())]) {
+    const html = await window.pantoufa.fetchHtml?.(url, UP4_BASE + "/");
+    const cards = html ? parseAnime4upCards(html) : [];
+    if (cards.length) return cards;
+  }
+  return null;
+}
+
+/** anime4up season-archive URLs for `now` and the season before it
+ * (winter=Jan–Mar, spring=Apr–Jun, summer=Jul–Sep, fall=Oct–Dec). */
+export function anime4upSeasonUrls(now: Date): string[] {
+  const names = ["شتاء", "ربيع", "صيف", "خريف"];
+  const q = Math.floor(now.getMonth() / 3);
+  const year = now.getFullYear();
+  const prevQ = (q + 3) % 4;
+  const prevYear = q === 0 ? year - 1 : year;
+  return [[q, year], [prevQ, prevYear]].map(([season, y]) =>
+    `${UP4_BASE}/anime-season/${encodeURIComponent(`${names[season]}-${y}`)}/`);
 }
 
 /* ── witanime: direct static-HTML HOME ──
