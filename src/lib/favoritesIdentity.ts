@@ -1,3 +1,4 @@
+import { isUp4Url } from "./videoProviders";
 /** Pure favorite-URL helpers kept separate from AsyncStorage/Supabase so the
  * identity rules can be regression-tested in Node. Source domains rotate, but
  * a favorite must keep matching the same anime path. */
@@ -44,7 +45,7 @@ export function toAnimeUrl(href: string): string | null {
   // anime4up slugs its episodes with the anime name ("/episode/انمي-<slug>-…")
   // while its anime pages are "/anime/<slug>" — no prefix.
   try {
-    if (/anime4up/i.test(new URL(converted).hostname)) {
+    if (isUp4Url(converted)) {
       converted = converted.replace(/\/anime\/(?:انمي|anime)-/i, "/anime/");
     }
   } catch {}

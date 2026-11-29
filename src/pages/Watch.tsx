@@ -22,6 +22,7 @@ import {
   sortVideoServers,
   hasNativeExtractor,
   type AudioIntent,
+  isUp4Url,
 } from "../lib/videoProviders";
 import { saveProgress, getProgress } from "../lib/history";
 import { subscribeSpeed, groupHosts, groupKey, serverVerdict, serverTier, tierRank, measureServerSpeed, speedSampleFor, markPlaybackSlow, progressiveNeedKbps, setExpectedDurationSec, setPlayingStream } from "../lib/linkSpeed";
@@ -647,7 +648,7 @@ export function WatchPage() {
         // fetchEpisodes never resolves the anime4up cross-source list
         // (episodes4up is always []). Resolve it here so anime4up servers
         // can be enriched even when the watch link didn't carry ?up4=.
-        if (!/anime4up/i.test(resolvedAnimeHref)) {
+        if (!isUp4Url(resolvedAnimeHref)) {
           fetchEpisodesUp4(resolvedAnimeHref, r.data.title || null, r.data.up4Hint)
             .then((up4) => { if (!cancelled && up4.episodes4up.length) setUp4Siblings(up4.episodes4up); })
             .catch(() => {});
@@ -733,7 +734,7 @@ export function WatchPage() {
     if (USE_COMPLETE_SERVER_DISCOVERY) return;
     if (up4Param || harvestedUp4) return;          // already have a better source
     if (directUp4) return;                          // already resolved (e.g. via slug title)
-    if (/anime4up/i.test(episodeUrl)) return;       // primary is already anime4up
+    if (isUp4Url(episodeUrl)) return;       // primary is already anime4up
     if (currentEpNumber == null) return;            // can't match without ep number
     if (up4Siblings.some((u) => u.number === currentEpNumber)) return; // sibling will cover it
     // Slug-derived title lets this fire on mount (no waiting on the scrape);
@@ -879,7 +880,7 @@ export function WatchPage() {
   useEffect(() => {
     if (USE_COMPLETE_SERVER_DISCOVERY) return;
     if (!effectiveUp4) return;
-    if (/anime4up/i.test(episodeUrl)) return;
+    if (isUp4Url(episodeUrl)) return;
     if (up4ServerCount > 0) return;             // already enriched successfully
     if (enrichInFlightRef.current) return;      // a run is already going
     if (enrichStartedAtRef.current && Date.now() - enrichStartedAtRef.current > ENRICH_RETRY_DEADLINE_MS) {
@@ -3175,7 +3176,7 @@ export function WatchPage() {
   // the user knows more servers are on the way.
   const searchingMoreServers =
     !USE_COMPLETE_SERVER_DISCOVERY &&
-    !!effectiveUp4 && !/anime4up/i.test(episodeUrl) && up4ServerCount === 0 && !enrichExhausted;
+    !!effectiveUp4 && !isUp4Url(episodeUrl) && up4ServerCount === 0 && !enrichExhausted;
   // The "Skip Intro" affordance is eligible only in the custom player, during
   // the opening window (wide enough to catch cold-open/late openings), and only
   // for episodes long enough that an 85s jump won't overshoot the whole thing.

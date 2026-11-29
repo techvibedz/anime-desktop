@@ -2,6 +2,7 @@
 // Mirrors the mobile app's lib/scraper/index.ts so the higher-level
 // lib/api.ts can be ported almost verbatim.
 
+import { canonicalUp4Url, isUp4Url } from "./videoProviders";
 import {
   EXTRACT_HOME_WIT,
   EXTRACT_HOME_4UP,
@@ -42,7 +43,24 @@ function enqueue<T>(job: {
   isVideoJob?: boolean;
   priority?: boolean;
 }): Promise<T> {
-  return window.pantoufa.scrape(job) as Promise<T>;
+  // anime4up's live pages link its rotating *.shop mirror; fold every page link
+  // a headless extractor returns back onto the canonical host (see canonicalUp4Url).
+  return (window.pantoufa.scrape(job) as Promise<T>).then((value) => {
+    try { canonicalizeLinks(value); } catch {}
+    return value;
+  });
+}
+
+const LINK_KEYS = new Set(["href", "animeHref", "up4EpisodeUrl", "up4AnimeUrl", "up4Url", "animeUrl", "episodeUrl"]);
+export function canonicalizeLinks(value: any, depth = 0): any {
+  if (!value || typeof value !== "object" || depth > 6) return value;
+  if (Array.isArray(value)) { for (const item of value) canonicalizeLinks(item, depth + 1); return value; }
+  for (const key of Object.keys(value)) {
+    const v = value[key];
+    if (typeof v === "string") { if (LINK_KEYS.has(key)) value[key] = canonicalUp4Url(v); }
+    else if (v && typeof v === "object") canonicalizeLinks(v, depth + 1);
+  }
+  return value;
 }
 
 export type RawAnime = {
@@ -79,7 +97,7 @@ export type RawDetail = {
 };
 
 export async function scrapeEpisodesPage(animeUrl: string) {
-  const is4up = /anime4up/i.test(animeUrl);
+  const is4up = isUp4Url(animeUrl);
   const detail = await enqueue<RawDetail | null>({
     url: is4up ? animeUrl : rewriteWitUrl(animeUrl),
     injectAfter: is4up ? EXTRACT_EPISODES_4UP : EXTRACT_EPISODES_WIT,

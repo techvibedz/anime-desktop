@@ -1,3 +1,4 @@
+import { isUp4Url } from "../lib/videoProviders";
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -1196,7 +1197,7 @@ function titleFromSlug(href: string): string {
 
 function sourceOfHref(href: string): SourceId {
   if (/anime3rb\.com/i.test(href)) return "anime3rb";
-  if (/anime4up/i.test(href)) return "anime4up";
+  if (isUp4Url(href)) return "anime4up";
   return "witanime";
 }
 

@@ -1,3 +1,4 @@
+import { canonicalUp4Url } from "./videoProviders";
 import { storage } from "./storage";
 import { supabase, isSupabaseConfigured } from "./supabase";
 
@@ -156,9 +157,16 @@ export async function getHistory(): Promise<WatchEntry[]> {
   return raw ? JSON.parse(raw) : [];
 }
 
-export async function saveProgress(entry: Omit<WatchEntry, "updatedAt">) {
+export async function saveProgress(rawEntry: Omit<WatchEntry, "updatedAt">) {
+  // anime4up *.shop mirror links are stored on the canonical host; a row saved
+  // under a mirror link earlier is still found (and migrated) here.
+  const entry = {
+    ...rawEntry,
+    episodeHref: canonicalUp4Url(rawEntry.episodeHref),
+    animeHref: canonicalUp4Url(rawEntry.animeHref),
+  };
   const list = await getHistory();
-  const idx = list.findIndex((e) => e.episodeHref === entry.episodeHref);
+  const idx = list.findIndex((e) => canonicalUp4Url(e.episodeHref) === entry.episodeHref);
   const prev = idx >= 0 ? list[idx] : null;
   const merged: WatchEntry = {
     ...entry,
@@ -216,7 +224,8 @@ export async function getContinueWatching(): Promise<WatchEntry[]> {
 
 export async function getProgress(episodeHref: string): Promise<WatchEntry | null> {
   const list = await getHistory();
-  return list.find((e) => e.episodeHref === episodeHref) ?? null;
+  const want = canonicalUp4Url(episodeHref);
+  return list.find((e) => e.episodeHref === episodeHref || canonicalUp4Url(e.episodeHref) === want) ?? null;
 }
 
 export async function removeFromHistory(episodeHref: string) {
@@ -270,8 +279,9 @@ export async function getWatchedHrefsForAnime(animeHref: string): Promise<Set<st
  *  between sources don't defeat equality checks. */
 export function normHref(u: string | null | undefined): string {
   if (!u) return "";
-  try { return decodeURIComponent(u).replace(/\/+$/, "").toLowerCase(); }
-  catch { return u.replace(/\/+$/, "").toLowerCase(); }
+  const c = canonicalUp4Url(u);
+  try { return decodeURIComponent(c).replace(/\/+$/, "").toLowerCase(); }
+  catch { return c.replace(/\/+$/, "").toLowerCase(); }
 }
 
 // Stabilize a per-anime key across witanime's rotating TLD (.life/.you/...).
@@ -282,7 +292,8 @@ export function normHref(u: string | null | undefined): string {
 export function normAnimeKey(k: string): string {
   if (!k) return "";
   try {
-    const u = new URL(k);
+    // anime4up's rotating *.shop mirror folds onto its canonical host first.
+    const u = new URL(canonicalUp4Url(k));
     const host = u.hostname.replace(/^www\./, "");
     const labels = host.split(".");
     const sld = labels.length >= 2 ? labels[labels.length - 2] : host;

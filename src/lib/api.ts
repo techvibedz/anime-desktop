@@ -42,6 +42,7 @@ import { readCloudMetadata, writeCloudMetadata } from "./metadataCache";
 import {
   anime4upEpisodeUrl,
   canonicalUp4Url,
+  isUp4Url,
   episodeNumberFromUrl,
   mergePlayableServers,
   mergeVideoServers,
@@ -450,7 +451,7 @@ async function fetchEpisodesFresh(animeUrl: string): Promise<EpisodesPayload> {
     }
     return payload;
   }
-  const d = /anime4up/i.test(animeUrl)
+  const d = isUp4Url(animeUrl)
     ? (await scrapeAnime4upDetailDirect(animeUrl).catch(() => null)) || await scrapeEpisodesPage(animeUrl)
     : /witanime/i.test(animeUrl)
       ? await Promise.any([
@@ -519,7 +520,8 @@ export async function fetchEpisodes(animeUrl: string, onUpdated?: (p: EpisodesPa
 }
 
 export async function fetchEpisodesUp4(animeUrl: string, title: string | null, up4Hint?: string | null): Promise<{ merged: { anime4up: string } | null; episodes4up: Episode[] }> {
-  const isAnime4up = /anime4up/i.test(animeUrl);
+  animeUrl = canonicalUp4Url(animeUrl);
+  const isAnime4up = isUp4Url(animeUrl);
   if (isAnime4up) { const d = await scrapeEpisodesPage(animeUrl).catch(() => null); return { merged: { anime4up: animeUrl }, episodes4up: d?.episodes ?? [] }; }
   const cacheKey = UP4_CACHE_PREFIX + animeUrl;
   const cached = await readCache<{ merged: { anime4up: string } | null; episodes4up: Episode[] }>(cacheKey, UP4_CACHE_TTL);
@@ -683,7 +685,7 @@ function isSlugTitle(s: string | null | undefined): boolean {
 // anime3rb primary href returns only anime3rb episodes. Lower = richer.
 function hrefRank(href: string): number {
   if (/anime3rb\.com/i.test(href)) return 3;
-  if (/anime4up/i.test(href)) return 2;
+  if (isUp4Url(href)) return 2;
   return 1; // witanime (or anything else) — richest merge
 }
 
@@ -870,7 +872,7 @@ const isWitGateUrl = (url: string) => /witanime\.[a-z]+\/watch\/stream-gate\//i.
 
 async function doFetchVideoServers(rawEpisodeUrl: string, url4up?: string, force = false) {
   const episodeUrl = canonicalUp4Url(rawEpisodeUrl);
-  const primaryIsUp4 = /anime4up/i.test(episodeUrl);
+  const primaryIsUp4 = isUp4Url(episodeUrl);
   // Fast lane for anime4up-primary episodes: the entire server list lives in
   // the static HTML, so a single privileged GET returns it in well under a
   // second — the headless render takes many seconds and often trips
@@ -915,7 +917,9 @@ async function doFetchVideoServers(rawEpisodeUrl: string, url4up?: string, force
       }
     } catch { /* fall through to headless */ }
   }
-  if (!primary) {
+  // Headless fallback, labeled by the site actually scraped. A URL that is
+  // neither source is never scraped (and never labeled) as witanime.
+  if (!primary && (primaryIsUp4 || /witanime/i.test(episodeUrl))) {
     primary = await scrapeVideoServers(episodeUrl).then((r) => ({ source: primaryIsUp4 ? "anime4up" as const : "witanime" as const, servers: r.servers, episodeTitle: r.episodeTitle, animeTitle: r.animeTitle, up4EpisodeUrl: r.up4EpisodeUrl ?? null })).catch(() => null);
   }
   const seen = new Set<string>();
@@ -1360,7 +1364,7 @@ export function fetchCompleteVideoServers(
       const probe = await window.pantoufa.probeMedia?.(videoUrl, iframeUrl).catch(() => null);
       return !probe || probe.ok;
     };
-    const primaryIsUp4 = /anime4up/i.test(episodeUrl);
+    const primaryIsUp4 = isUp4Url(episodeUrl);
     const primaryIsA3rb = /anime3rb\.com\/episode\//i.test(episodeUrl);
     const episodeNumber = options.episodeNumber ?? episodeNumberFromUrl(episodeUrl);
     const initialTitle = (options.animeTitle || "").trim();
