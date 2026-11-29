@@ -679,7 +679,8 @@ function provider(url, name) {
   if (/share4max|megamax/.test(url)) return 'share4max';
   if (/rubyvidhub|streamruby|rubystm|ruby/.test(url)) return 'streamruby';
   if (/doodstream|dood\\.|dsvplay|d-s\\.io|vidply|ds2play|ds2video|d0o0d|do0od|all3do|doply|playmogo/.test(url)) return 'doodstream';
-  if (/uqload/.test(url)) return 'uqload';
+  if (/uqload|savefiles\\.com/.test(url)) return 'uqload';
+  if (/mixdrop|mxdrop|mixdrp/.test(url)) return 'mixdrop';
   if (/ok\\.ru|odnoklassniki/.test(url)) return 'okru';
   if (/app\\.videas\\.fr/.test(url)) return 'videas';
   if (/videa\\.|vidvaita|vidit|videakid/.test(url)) return 'videa';

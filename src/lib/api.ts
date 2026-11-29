@@ -1764,7 +1764,7 @@ export async function enrichServersFromUp4(servers: (VideoServer & { source?: st
 // dailymotion/videa/mp4upload are handled by their own branches above; this
 // set covers the ones routed through directExtract generically.
 const CUSTOM_PLAYER_PROVIDERS = new Set([
-  "voe", "share4max", "streamruby", "uqload", "okru",
+  "voe", "share4max", "streamruby", "uqload", "mixdrop", "okru",
   "streamwish", "doodstream", "vk", "mega",
   // videas.fr embeds inline their source in packed JS like streamwish, so
   // the generic static pass extracts them (mobile's extractVideas equivalent).

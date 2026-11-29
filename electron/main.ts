@@ -1462,8 +1462,151 @@ async function extractDood(
   }
 }
 
+// ── megamax / mixdrop / XFileSharing (mobile parity 2026-11-29) ─────────────
+// megamax aggregates mirrors (earnvids, lulustream, mixdrop, savefiles, voe,
+// mp4upload, …). Only mp4upload/voe were tried, one by one, so most episodes
+// ended empty after ~10s. Every mirror of every quality now resolves IN
+// PARALLEL and the best quality with a live mirror wins. Node fetch on
+// purpose: earnvids serves its player only with the embedding site as Referer
+// (a bare GET returns a landing page) and Chromium's net stack strips it.
+type MirrorResult = { url: string; type: "hls" | "mp4" };
+
+async function fetchEmbedNode(url: string, referer: string | undefined, timeoutMs: number): Promise<{ html: string; finalUrl: string } | null> {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": PLAYBACK_UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9",
+        ...(referer ? { Referer: referer } : {}),
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    return { html: await res.text(), finalUrl: res.url || url };
+  } catch {
+    return null;
+  }
+}
+
+function firstMediaUrl(text: string): string | null {
+  const t = text.replace(/\\\//g, "/");
+  const file = t.match(/(?:file|src)\s*:\s*["'](https?:\/\/[^"']+\.(?:m3u8|mp4)[^"']*)["']/i)?.[1];
+  if (file && !DECOY_RE.test(file)) return file;
+  for (const m of t.matchAll(/https?:\/\/[^"'\s<>\\]+\.(?:m3u8|mp4)(?:\?[^"'\s<>\\]*)?/gi)) {
+    if (!/\/embed|\/e\//i.test(m[0]) && !DECOY_RE.test(m[0])) return m[0];
+  }
+  return null;
+}
+
+/** Packed-JS players (earnvids, lulustream, streamwish clones). */
+async function extractPackedNode(url: string, referer?: string): Promise<MirrorResult | null> {
+  const page = await fetchEmbedNode(url, referer, 12000);
+  if (!page) return null;
+  for (const unpacked of unpackAllPacked(page.html)) {
+    const media = firstMediaUrl(unpacked);
+    if (media) return { url: media, type: /\.m3u8/i.test(media) ? "hls" : "mp4" };
+  }
+  const plain = firstMediaUrl(page.html);
+  return plain ? { url: plain, type: /\.m3u8/i.test(plain) ? "hls" : "mp4" } : null;
+}
+
+/** mixdrop: MDCore.wurl (protocol-relative signed MP4) inside the packed player. */
+async function extractMixdrop(url: string, referer?: string): Promise<MirrorResult | null> {
+  const target = url.replace(/\/f\/([a-z0-9]+)/i, "/e/$1");
+  // Without a Referer mixdrop serves a page with no player; the embed's own
+  // origin works when no embedding site is known (standalone mixdrop server).
+  const page = await fetchEmbedNode(target, referer || `${new URL(target).origin}/`, 12000);
+  if (!page) return null;
+  for (const text of [page.html, ...unpackAllPacked(page.html)]) {
+    const raw = text.match(/MDCore\.wurl\s*=\s*["']([^"']+)["']/)?.[1]?.trim();
+    if (!raw) continue;
+    const media = raw.startsWith("//") ? `https:${raw}` : raw;
+    if (/^https?:\/\//i.test(media) && !DECOY_RE.test(media)) return { url: media, type: "mp4" };
+  }
+  return null;
+}
+
+/** XFileSharing hosts (uqload, savefiles): the embed is a click-to-play form;
+ * POST /dl op=embed&file_code=<code> returns the jwplayer page with the HLS. */
+async function extractXfs(url: string, referer?: string): Promise<MirrorResult | null> {
+  let u: URL;
+  try { u = new URL(url); } catch { return null; }
+  const code = u.pathname.replace(/\.html$/i, "").split("/").pop()?.split("-").pop() || "";
+  if (!/^[a-z0-9]{6,}$/i.test(code)) return null;
+  try {
+    const res = await fetch(`${u.origin}/dl`, {
+      method: "POST",
+      headers: {
+        "User-Agent": PLAYBACK_UA,
+        "Content-Type": "application/x-www-form-urlencoded",
+        Referer: `${u.origin}/e/${code}`,
+        Origin: u.origin,
+      },
+      body: `op=embed&file_code=${encodeURIComponent(code)}&auto=1&referer=${encodeURIComponent(referer || "")}`,
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const plain = html.match(/sources\s*:\s*\[\s*\{\s*file\s*:\s*["'](https?:\/\/[^"']+)["']/)?.[1];
+    const media = plain || unpackAllPacked(html).map(firstMediaUrl).find(Boolean) || firstMediaUrl(html);
+    return media ? { url: media, type: /\.m3u8/i.test(media) ? "hls" : "mp4" } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function probeMirrorMedia(url: string): Promise<boolean> {
+  const referer = /mp4upload/i.test(new URL(url).hostname) ? "https://www.mp4upload.com/" : undefined;
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": PLAYBACK_UA, Range: "bytes=0-1", ...(referer ? { Referer: referer } : {}) },
+      signal: AbortSignal.timeout(6000),
+    });
+    await res.body?.cancel().catch(() => {});
+    return res.ok || res.status === 206;
+  } catch {
+    return false;
+  }
+}
+
+function withDeadline<T>(promise: Promise<T | null>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then((v) => { clearTimeout(timer); resolve(v); }, () => { clearTimeout(timer); resolve(null); });
+  });
+}
+
+function firstFulfilled<T>(promises: Promise<T>[]): Promise<T | null> {
+  if (!promises.length) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let pending = promises.length;
+    for (const p of promises) p.then(resolve, () => { if (--pending === 0) resolve(null); });
+  });
+}
+
+async function resolveMegamaxMirror(url: string, driverRaw: string, referer: string): Promise<{ url: string; type: "hls" | "mp4"; denied?: boolean } | null> {
+  const driver = driverRaw.toLowerCase();
+  const host = new URL(url).hostname.toLowerCase();
+  // A mirror is only followed to the host its driver names.
+  if (driver === "mp4upload") return /(^|\.)mp4upload\.com$/.test(host) ? extractMp4upload(url) : null;
+  if (driver === "voe") return /voe\./.test(host) ? extractViaHtml(url, "share4max:voe") : null;
+  if (driver === "mixdrop" || /mixdrop|mxdrop|mixdrp/.test(host)) return extractMixdrop(url, referer);
+  if (driver === "savefiles" || /(^|\.)savefiles\.com$|uqload/.test(host)) return extractXfs(url, referer);
+  if (["earnvids", "lulustream", "streamwish", "filemoon"].includes(driver)) return extractPackedNode(url, referer);
+  // byse (SPA) / Fileserve ("Video mod is disabled") have no static player.
+  return null;
+}
+
 async function extractShare4max(iframeUrl: string): Promise<{ url: string; type: "hls" | "mp4"; denied?: boolean } | null> {
   try {
+    // /e/<id> serves no Inertia payload; /iframe/<id> is the same file.
+    try {
+      const u = new URL(iframeUrl);
+      const id = /(^|\.)megamax\.me$/i.test(u.hostname) ? u.pathname.match(/^\/(?:e|iframe|f|v)\/([A-Za-z0-9]+)/)?.[1] : null;
+      if (id) iframeUrl = `https://megamax.me/iframe/${id}`;
+    } catch {}
     const response = await session.defaultSession.fetch(iframeUrl, { signal: AbortSignal.timeout(8000), headers: { "User-Agent": PLAYBACK_UA } });
     if (!response.ok) { console.info('[share4max] page status', response.status); return null; }
     const html = await response.text();
@@ -1479,32 +1622,25 @@ async function extractShare4max(iframeUrl: string): Promise<{ url: string; type:
     if (!manifest.ok) { console.info('[share4max] streams status', manifest.status); return null; }
     const streams = (await manifest.json())?.props?.streams?.data;
     if (!Array.isArray(streams)) return null;
+    const referer = (() => { try { return new URL(pageUrl).origin + "/"; } catch { return "https://megamax.me/"; } })();
     let mirrors = 0, removed = 0;
-    for (const stream of streams.sort((a, b) => parseInt(b.label) - parseInt(a.label))) {
-      for (const mirror of stream.mirrors || []) {
-        // mp4upload plays direct; voe is the fallback when its files are gone.
-        const driver = String(mirror.driver || "").toLowerCase();
-        if ((driver !== "mp4upload" && driver !== "voe") || typeof mirror.link !== "string") continue;
-        let url: string;
-        try { url = new URL(mirror.link, pageUrl).toString(); } catch { continue; }
-        if (!(driver === "voe" ? /(^|\.)voe\.sx$/i : /(^|\.)mp4upload\.com$/i).test(new URL(url).hostname)) continue;
-        mirrors++;
-        if (driver === "voe") {
-          const viaVoe = await extractViaHtml(url, "share4max:voe");
-          if (viaVoe?.denied) removed++;
-          if (viaVoe?.url) return viaVoe;
-          continue;
-        }
-        const resolved = await extractMp4upload(url);
-        if (resolved?.denied) removed++;
-        if (resolved?.url) {
-          try {
-            const probe = await fetch(resolved.url, { headers: { "User-Agent": PLAYBACK_UA, Referer: "https://www.mp4upload.com/", Range: "bytes=0-1" }, signal: AbortSignal.timeout(4000) });
-            await probe.body?.cancel();
-            if (probe.ok) return resolved;
-          } catch {}
-        }
-      }
+    const groups = (streams as any[])
+      .filter((stream) => Array.isArray(stream?.mirrors))
+      .sort((a, b) => (parseInt(b.label) || 0) - (parseInt(a.label) || 0))
+      .map((stream) => firstFulfilled((stream.mirrors as any[]).map(async (mirror) => {
+        if (typeof mirror?.link !== "string") throw new Error("no link");
+        const url = new URL(mirror.link, pageUrl).toString();
+        const resolved = await withDeadline(resolveMegamaxMirror(url, String(mirror.driver || ""), referer), 12000);
+        // Only mirrors that answered count toward "every file was removed":
+        // an unsupported host (byse) or a transient miss is not a deletion.
+        if (resolved) { mirrors++; if (resolved.denied) removed++; }
+        if (!resolved?.url || !await probeMirrorMedia(resolved.url)) throw new Error("unplayable");
+        allowHost(resolved.url);
+        return resolved as MirrorResult;
+      })));
+    for (const group of groups) {
+      const winner = await group;
+      if (winner) { console.info('[share4max] →', new URL(winner.url).host); return winner; }
     }
     if (mirrors > 0 && removed === mirrors) return { url: "", type: "mp4", denied: true };
   } catch (error) { console.info('[share4max] request failed', String(error)); }
@@ -3940,6 +4076,18 @@ app.whenReady().then(() => {
       }
       if (opts.provider === "share4max") {
         const resolved = await extractShare4max(opts.iframeUrl);
+        if (resolved) return resolved;
+      }
+      // mixdrop (signed MP4) and the XFileSharing hosts (uqload, savefiles:
+      // POST /dl -> HLS) resolve statically in ~1s; uqload used to wait on the
+      // 25s headless capture.
+      if (opts.provider === "mixdrop") {
+        const resolved = await extractMixdrop(opts.iframeUrl);
+        if (resolved) return resolved;
+        return await extractViaCapture(opts.iframeUrl, "extract:mixdrop", 25000, opts.background);
+      }
+      if (opts.provider === "uqload") {
+        const resolved = await extractXfs(opts.iframeUrl);
         if (resolved) return resolved;
       }
       if (opts.provider === "vid3rb") {

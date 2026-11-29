@@ -20,6 +20,7 @@ import {
   recoveryDelayMs,
   serverFailureKey,
   sortVideoServers,
+  hasNativeExtractor,
   type AudioIntent,
 } from "../lib/videoProviders";
 import { saveProgress, getProgress } from "../lib/history";
@@ -443,11 +444,16 @@ export function WatchPage() {
   useEffect(() => subscribeSpeed(() => setSpeedTick((n) => n + 1)), []);
   const sortedServers = useMemo(() => {
     const ordered = (() => {
-      const base = sortVideoServers(servers
-        // Hide unrecognized witanime embeds (mega.nz etc.), but always keep
-        // anime4up-sourced servers — their data-watch URLs often don't match
-        // a known provider regex yet still play fine in an iframe.
-        .filter((s) => s.provider !== "generic" || s.source === "anime4up" || s.source === "offline" || /witanime\.site\/watch\/stream-gate\//i.test(s.iframeUrl)));
+      // Hide unrecognized witanime embeds (mega.nz etc.), but always keep
+      // anime4up-sourced servers — their data-watch URLs often don't match
+      // a known provider regex yet still play fine in an iframe.
+      const visible = servers
+        .filter((s) => s.provider !== "generic" || s.source === "anime4up" || s.source === "offline" || /witanime\.site\/watch\/stream-gate\//i.test(s.iframeUrl));
+      // Once two natively playable servers exist, iframe-only ones (generic
+      // hosts, vikingfile, gates) are noise the auto-switch walk wastes time
+      // on — hide them (mobile parity). With fewer, keep everything.
+      const native = visible.filter((s) => hasNativeExtractor(s.provider));
+      const base = sortVideoServers(native.length >= 2 ? native : visible);
       const stats = healthForSortRef.current;
       if (stats.size === 0) return base;
       const statOf = (s: ServerWithSource) => stats.get(healthKey(s.source, s.provider));

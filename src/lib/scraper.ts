@@ -178,7 +178,8 @@ function classifyProvider(url: string, name = ""): string {
   if (/share4max|megamax/.test(u)) return "share4max";
   if (/rubyvidhub|streamruby|rubystm|ruby/.test(u)) return "streamruby";
   if (/doodstream|dood\.|dsvplay|d-s\.io|vidply|ds2play|ds2video|d0o0d|do0od|all3do|doply|playmogo/.test(u)) return "doodstream";
-  if (/uqload/.test(u)) return "uqload";
+  if (/uqload|savefiles\.com/.test(u)) return "uqload";
+  if (/mixdrop|mxdrop|mixdrp/.test(u)) return "mixdrop";
   if (/ok\.ru|odnoklassniki/.test(u)) return "okru";
   if (/app\.videas\.fr/.test(u)) return "videas";
   if (/videa\.|vidvaita|vidit|videakid/.test(u)) return "videa";
@@ -212,6 +213,12 @@ function normalizeEmbedUrl(src: string): string {
       if (embedM) return `https://www.mp4upload.com/embed-${embedM[1]}.html`;
       const codeM = u.pathname.match(/^\/([a-z0-9]{8,})/i);
       if (codeM) return `https://www.mp4upload.com/embed-${codeM[1]}.html`;
+    }
+    // megamax lists each file twice (/iframe/<id> and /e/<id>); /e/ serves no
+    // Inertia payload, so it always failed. One canonical URL.
+    if (/(^|\.)megamax\.me$/i.test(u.hostname)) {
+      const id = u.pathname.match(/^\/(?:e|iframe|f|v)\/([A-Za-z0-9]+)/)?.[1];
+      if (id) return `https://megamax.me/iframe/${id}`;
     }
   } catch {}
   return src;
