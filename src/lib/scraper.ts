@@ -255,14 +255,14 @@ function parseUp4Servers(html: string): RawServer[] {
  * 64-hex id instead of the embed URL. The main process resolves the ids via
  * the site's own POST endpoint (pantoufa:up4-resolve-watch, needs the live
  * mirror's Origin). Same parse as mobile lib/scraper/direct.ts. */
-export function parseUp4HashedEntries(html: string): { token: string; name: string }[] {
+export function parseUp4HashedEntries(html: string): { token: string; name: string; quality: string }[] {
   let scope = html;
   const segStart = html.indexOf('id="episode-servers"');
   if (segStart >= 0) {
     const segEnd = html.indexOf("</ul>", segStart);
     if (segEnd > segStart) scope = html.slice(segStart, segEnd);
   }
-  const out: { token: string; name: string }[] = [];
+  const out: { token: string; name: string; quality: string }[] = [];
   const seen = new Set<string>();
   const re = /<li[^>]*\sdata-watch=["']([a-f0-9]{64})["'][^>]*>\s*<a[^>]*>([\s\S]*?)<\/a>/gi;
   let m: RegExpExecArray | null;
@@ -272,9 +272,26 @@ export function parseUp4HashedEntries(html: string): { token: string; name: stri
     // The <a> also holds a quality badge and a "featured" star label.
     const named = m[2].match(/watch-server-name[^>]*>([^<]+)</i)?.[1];
     const name = htmlDecodeCard((named ?? m[2].replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim()) || `Server ${out.length + 1}`;
-    out.push({ token: m[1], name });
+    // Quality badge: "FHD" / "HD" / "SD" or "متعدد الجودات" (multiple qualities).
+    const quality = htmlDecodeCard(m[2].match(/class=["'][^"']*\bquality\b[^"']*["'][^>]*>([^<]*)</i)?.[1] ?? "").replace(/\s+/g, " ").trim();
+    out.push({ token: m[1], name, quality });
   }
   return out;
+}
+
+/** Bracketed quality tag appended to the server name; qualityScore() and the
+ * Watch page's FHD/HD/SD badge read it from the name, like the old
+ * "anime4up1 [FHD]" labels. "متعدد الجودات" (multiple qualities) is FHD on
+ * anime4up's own HLS players and megamax (1080p rendition, verified) and HD on
+ * single-file hosts, where it is the middle copy (vik1ngfile: SD 141 MB <
+ * multi 227 MB < FHD 580 MB). Same mapping as mobile direct.ts. */
+export function up4QualityTag(quality: string, provider: string): string {
+  const q = quality.trim();
+  if (/^(?:fhd|full\s*hd|1080p?)$/i.test(q)) return "FHD";
+  if (/^(?:hd|720p?)$/i.test(q)) return "HD";
+  if (/^(?:sd|480p?|360p?)$/i.test(q)) return "SD";
+  if (/متعدد|multi/i.test(q)) return provider === "anime4upcdn" || provider === "share4max" ? "FHD" : "HD";
+  return "";
 }
 
 export function parseUp4EpisodeId(html: string): string | null {
@@ -294,7 +311,9 @@ async function resolveUp4HashedServers(html: string, episodeUrl: string): Promis
     const src = normalizeEmbedUrl(raw);
     if (seen.has(src)) return;
     seen.add(src);
-    out.push({ id: String(out.length), name: entry.name, iframeUrl: src, provider: classifyProvider(src, entry.name) });
+    const provider = classifyProvider(src, entry.name);
+    const tag = up4QualityTag(entry.quality, provider);
+    out.push({ id: String(out.length), name: tag ? `${entry.name} [${tag}]` : entry.name, iframeUrl: src, provider });
   });
   return out;
 }
