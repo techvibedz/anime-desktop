@@ -9,7 +9,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createDecipheriv, randomBytes } from "node:crypto";
 import https from "node:https";
-import { createServer, isIP } from "node:net";
+import { createConnection, createServer, isIP } from "node:net";
 import { spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { initReadAhead, openReadAhead, readAheadStats, closeReadAhead, setReadAheadRuntime } from "./readAhead";
@@ -2771,6 +2771,34 @@ function freeLocalPort(): Promise<number> {
   });
 }
 
+// One SOCKS5 CONNECT through wireproxy (no data sent): reply code 0 means the
+// tunnel reached the target. IPv4 literal when `host` is an IP, else a name
+// (resolved inside the tunnel).
+function socksConnects(socksPort: number, host: string, port: number, timeoutMs = 4000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = createConnection({ host: "127.0.0.1", port: socksPort });
+    let stage = 0;
+    const done = (ok: boolean) => { sock.destroy(); resolve(ok); };
+    sock.setTimeout(timeoutMs, () => done(false));
+    sock.once("error", () => done(false));
+    sock.once("connect", () => sock.write(Buffer.from([5, 1, 0])));
+    sock.on("data", (chunk: Buffer) => {
+      if (stage === 0) {
+        if (chunk[0] !== 5 || chunk[1] !== 0) return done(false);
+        stage = 1;
+        const portBytes = Buffer.from([port >> 8, port & 0xff]);
+        const ipv4 = host.split(".").map(Number);
+        const addr = ipv4.length === 4 && ipv4.every((n) => n >= 0 && n <= 255)
+          ? Buffer.from([1, ...ipv4])
+          : Buffer.concat([Buffer.from([3, Buffer.byteLength(host)]), Buffer.from(host)]);
+        sock.write(Buffer.concat([Buffer.from([5, 1, 0]), addr, portBytes]));
+      } else {
+        done(chunk[0] === 5 && chunk[1] === 0);
+      }
+    });
+  });
+}
+
 let bypassInstance: Bypass | null = null;
 function bypass(): Bypass {
   if (bypassInstance) return bypassInstance;
@@ -2797,6 +2825,8 @@ function bypass(): Bypass {
       await fs.promises.writeFile(warpFile, warpFile.endsWith(".bin") ? safeStorage.encryptString(json) : json, { mode: 0o600 });
     },
     freePort: freeLocalPort,
+    // Warms the fresh tunnel (IP literal) and proves names resolve inside it.
+    probeSocks: async (port) => (await socksConnects(port, "1.1.1.1", 443)) && socksConnects(port, "cloudflare.com", 443),
     spawnProxy: (config, infoPort) => {
       fs.mkdirSync(dir, { recursive: true });
       const conf = path.join(dir, "wireproxy.conf");
@@ -5189,7 +5219,13 @@ app.whenReady().then(() => {
     // the whole site blackholed for a while. Callers probing such hosts pass
     // attempts/timeoutMs overrides so a miss costs seconds, not half a minute.
     const ATTEMPTS = Math.max(1, Math.min(opts.attempts ?? 3, 5));
-    const PER_ATTEMPT_TIMEOUT_MS = Math.max(1000, Math.min(opts.timeoutMs ?? 9000, 30000));
+    // While the WARP bypass routes this host, only Chromium's stack (which
+    // follows the session's PAC routing) may carry it: the edge path and the
+    // Node/system-DNS fallbacks would go around the tunnel. Tunnelled pages
+    // also get 1.5x the budget (measured: One Piece's title page took 8.5 s of
+    // its 15 s through WARP) — not more, since anime3rb tarpits slug misses.
+    const tunneled = bypass().socksPortFor(opts.url) != null;
+    const PER_ATTEMPT_TIMEOUT_MS = Math.max(1000, Math.min((opts.timeoutMs ?? 9000) * (tunneled ? 1.5 : 1), 30000));
     // lekmanga.site (mangalik) answers a desktop Chrome UA with a Cloudflare
     // challenge but serves the page to an Android one (verified 2026-10-31) —
     // without it every mangalik page fell to the slow hidden-window path and
@@ -5205,10 +5241,6 @@ app.whenReady().then(() => {
       ...(opts.referer ? { Referer: opts.referer } : {}),
     };
     await awaitHostCooldown(opts.url);
-    // While the WARP bypass routes this host, only Chromium's stack (which
-    // follows the session's PAC routing) may carry it: the edge path and the
-    // Node/system-DNS fallbacks would go around the tunnel.
-    const tunneled = bypass().socksPortFor(opts.url) != null;
     // The normal resolver can blackhole both source sites. Use the reachable
     // edge first so title/episode lookups avoid the 8–12 second timeout.
     if (!tunneled) {

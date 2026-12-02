@@ -25,7 +25,7 @@ const reg = {
 function harness(opts = {}) {
   let clock = 1_000_000_000;
   const store = { state: opts.state ? { ...opts.state } : null, warp: null };
-  const calls = { register: 0, spawn: [], kill: 0, routing: [], cleared: [] };
+  const calls = { register: 0, spawn: [], kill: 0, routing: [], cleared: [], probes: 0 };
   let exitProc = () => {};
   const deps = {
     binary: opts.noBinary ? null : 'C:/app/warp-proxy/wireproxy.exe',
@@ -33,11 +33,14 @@ function harness(opts = {}) {
     fetcher: async (url, init) => {
       if (url.includes('cloudflareclient.com')) {
         calls.register++;
+        if (opts.registerFailures && calls.register <= opts.registerFailures) return new Response('busy', { status: 503 });
         assert.ok(!String(init.body).includes('PRIV='), 'private key must never be sent');
         return new Response(JSON.stringify(reg));
       }
       if (url.endsWith('/metrics')) {
-        return new Response(opts.handshake === false ? 'last_handshake_time_sec=0\n' : 'public_key=x\nlast_handshake_time_sec=1712796899\n');
+        const ep = calls.spawn.at(-1)?.endpoint;
+        const ok = opts.handshake === false ? false : opts.handshakeFor ? opts.handshakeFor(ep) : true;
+        return new Response(ok ? 'public_key=x\nlast_handshake_time_sec=1712796899\n' : 'last_handshake_time_sec=0\n');
       }
       throw new Error('unexpected ' + url);
     },
@@ -46,9 +49,14 @@ function harness(opts = {}) {
     readWarp: async () => store.warp,
     writeWarp: async (j) => { store.warp = j; },
     freePort: (() => { let p = 40000; return async () => ++p; })(),
+    probeSocks: async () => {
+      calls.probes++;
+      const ep = calls.spawn.at(-1)?.endpoint;
+      return opts.probeFor ? opts.probeFor(ep, calls.probes) : true;
+    },
     spawnProxy: (config, infoPort) => {
       if (opts.spawnThrows) throw new Error('ENOENT');
-      calls.spawn.push({ config, infoPort });
+      calls.spawn.push({ config, infoPort, endpoint: config.match(/^Endpoint = (.+)$/m)?.[1] });
       let resolveExit;
       const exited = new Promise((r) => { resolveExit = r; });
       exitProc = resolveExit;
@@ -88,12 +96,21 @@ function harness(opts = {}) {
   assert.equal(warp.normalizeWarpEndpoint('engage.cloudflareclient.com:2408'), warp.WARP_DEFAULT_ENDPOINT);
   let attempts = 0;
   const flaky = async () => (++attempts === 1 ? new Response('gone', { status: 410 }) : new Response(JSON.stringify(reg)));
-  assert.equal((await warp.registerWarp(keys, flaky)).endpoint, '162.159.192.7:2408', 'falls back to the next API version');
-  assert.equal(await warp.registerWarp(keys, async () => { throw new Error('offline'); }), null);
+  const instant = async () => {};
+  assert.equal((await warp.registerWarp(keys, flaky, instant)).endpoint, '162.159.192.7:2408', 'a failed attempt is retried');
+  assert.equal(attempts, 2);
+  let tries = 0;
+  assert.equal(await warp.registerWarp(keys, async () => { tries++; throw new Error('offline'); }, instant), null);
+  assert.equal(tries, 4, 'each API version gets a retry');
   const conf = warp.wireproxyConfig(warp.parseWarpRegistration(reg, { publicKey: 'P', privateKey: 'K' }), 41001);
   assert.match(conf, /Address = 172\.16\.0\.2\/32, 2606::2\/128/);
   assert.match(conf, /\[Socks5\]\nBindAddress = 127\.0\.0\.1:41001/);
   assert.match(conf, /Endpoint = 162\.159\.192\.7:2408/);
+  assert.match(conf, /DNS = 1\.1\.1\.1, 1\.0\.0\.1/);
+  const regCfg = warp.parseWarpRegistration(reg, { publicKey: 'P', privateKey: 'K' });
+  assert.equal(JSON.stringify(warp.warpEndpointCandidates(regCfg, null)), JSON.stringify(['188.114.98.224:2408', '162.159.192.7:2408', '162.159.192.1:2408', '162.159.192.1:500']));
+  assert.equal(warp.warpEndpointCandidates(regCfg, '162.159.192.1:500')[0], '162.159.192.1:500', 'last good endpoint leads');
+  assert.ok(!warp.warpEndpointCandidates(regCfg, 'bogus').includes('bogus'));
 
   // 1) No bundled binary: inert.
   { const h = harness({ noBinary: true }); assert.equal(await h.b.awaitForBlockedFetch(), false); assert.equal(h.b.snapshot().state, 'unsupported'); }
@@ -187,6 +204,31 @@ function harness(opts = {}) {
 
   // 10) Registration reused across starts.
   { const h = harness(); await h.b.start(); await h.b.stop(); await h.b.start(); assert.equal(h.calls.register, 1); assert.equal(h.calls.spawn.length, 2); }
+
+  // 11) Endpoint fallback: first candidate handshakes but carries nothing.
+  {
+    const h = harness({ probeFor: (ep) => ep !== '188.114.98.224:2408' });
+    assert.equal(await h.b.start(), true);
+    assert.deepEqual(h.calls.spawn.map((s) => s.endpoint), ['188.114.98.224:2408', '162.159.192.7:2408']);
+    assert.equal(h.b.snapshot().endpoint, '162.159.192.7:2408');
+    assert.equal(h.calls.kill, 1, 'the dead candidate is killed');
+    assert.equal(h.store.state.goodEndpoint, '162.159.192.7:2408', 'working endpoint remembered');
+    await h.b.stop();
+    await h.b.start();
+    assert.equal(h.calls.spawn.at(-1).endpoint, '162.159.192.7:2408', 'next start leads with it');
+  }
+  // 12) Probe retried before giving up on an endpoint (first connections can fail).
+  { const h = harness({ probeFor: (_ep, n) => n >= 2 }); assert.equal(await h.b.start(), true); assert.equal(h.calls.spawn.length, 1); }
+  // 13) No endpoint carries traffic → no-traffic, never routed through a dead tunnel.
+  {
+    const h = harness({ probeFor: () => false });
+    assert.equal(await h.b.start(), false);
+    assert.equal(h.b.snapshot().reason, 'no-traffic');
+    assert.equal(h.calls.spawn.length, 3, 'at most three endpoints tried');
+    assert.ok(!h.calls.routing.some((p) => p != null));
+  }
+  // 14) A registration hiccup is absorbed by the retry.
+  { const h = harness({ registerFailures: 1 }); assert.equal(await h.b.start(), true); assert.equal(h.calls.register, 2); }
 
   console.log('warp bypass checks passed');
 })().catch((e) => { console.error(e); process.exit(1); });
