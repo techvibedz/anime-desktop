@@ -104,6 +104,9 @@ contextBridge.exposeInMainWorld("pantoufa", {
   // anime4up episode pages directly instead of rendering them headless.
   fetchHtml: (url: string, referer?: string, opts?: { attempts?: number; timeoutMs?: number; accept?: string }) =>
     ipcRenderer.invoke("pantoufa:fetch-html", { url, referer, ...opts }) as Promise<string | null>,
+  // True while the main process remembers a Cloudflare firewall block on this
+  // URL's host (anime3rb, late 2026) — callers skip that source's work.
+  hostHardBlocked: (url: string) => ipcRenderer.invoke("pantoufa:host-hard-blocked", url) as Promise<boolean>,
   // anime4up: resolve hashed data-watch server ids to embed URLs (main process,
   // needs the live mirror's Origin).
   up4ResolveWatch: (opts: { episodeUrl: string; ep: string; ids: string[] }) =>

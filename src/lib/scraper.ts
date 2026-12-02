@@ -929,10 +929,18 @@ export async function findUp4EpisodeAcrossPages(
 let a3rbLastFetchAt = 0;
 let a3rbFetchQueue: Promise<void> = Promise.resolve();
 const A3RB_FETCH_SPACING_MS = 700;
+/** anime3rb.com answers with a Cloudflare firewall block right now (main
+ * process re-probes every 30 min). Callers skip anime3rb work while true. */
+export async function isAnime3rbBlocked(): Promise<boolean> {
+  try { return !!(await window.pantoufa.hostHardBlocked?.(A3RB_BASE + "/")); } catch { return false; }
+}
+
 async function a3rbFetch(
   url: string,
   opts?: { attempts?: number; timeoutMs?: number },
 ): Promise<string | null> {
+  // Skip the 700ms spacing queue too — the main process would fail it instantly.
+  if (await isAnime3rbBlocked()) return null;
   const turn = a3rbFetchQueue.then(async () => {
     const wait = a3rbLastFetchAt + A3RB_FETCH_SPACING_MS - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));

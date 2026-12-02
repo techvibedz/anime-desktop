@@ -1940,6 +1940,34 @@ function hostCooldownRemaining(host: string): number {
   return remaining;
 }
 
+// Cloudflare FIREWALL blocks ("Sorry, you have been blocked"). anime3rb.com and
+// video.vid3rb.com started serving this to every visitor in late 2026 (the
+// site moved its library to a premium Stremio addon). Unlike a challenge it
+// never clears, so the host is skipped for 30 min, then one GET re-probes it;
+// real content clears the mark and anime3rb comes back on its own.
+const HARD_BLOCK_MS = 30 * 60_000;
+const hardBlockedUntil = new Map<string, number>();
+function looksLikeCfHardBlock(html: string): boolean {
+  return /Sorry, you have been blocked|You are unable to access|id=["']cf-error-details["'][\s\S]{0,4000}?(block_headline|Why have I been blocked)/i.test(html);
+}
+function hardBlockHost(url: string): string | null {
+  try { return new URL(url).hostname.toLowerCase(); } catch { return null; }
+}
+function isHostHardBlocked(url: string): boolean {
+  const h = hardBlockHost(url);
+  return !!h && (hardBlockedUntil.get(h) ?? 0) > Date.now();
+}
+function noteHostHardBlock(url: string): void {
+  const h = hardBlockHost(url);
+  if (!h) return;
+  if (!isHostHardBlocked(url)) console.warn(`[cf] ${h} is firewall-blocked; skipping it for 30 min`);
+  hardBlockedUntil.set(h, Date.now() + HARD_BLOCK_MS);
+}
+function clearHostHardBlock(url: string): void {
+  const h = hardBlockHost(url);
+  if (h) hardBlockedUntil.delete(h);
+}
+
 async function awaitHostCooldown(urlOrHost: string, capMs = 5000): Promise<void> {
   const remaining = hostCooldownRemaining(hostFrom(urlOrHost));
   if (remaining > 0) await new Promise((r) => setTimeout(r, Math.min(remaining, capMs)));
@@ -2192,6 +2220,16 @@ async function fetchSourceViaWorkingEdge(url: string, headers: Record<string, st
         if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && location && isUp4Host(parsed.hostname)) {
           res.resume();
           resolve(EDGE_REDIRECT + new URL(location, url).toString());
+          return;
+        }
+        // anime3rb's Cloudflare FIREWALL page: remember it so every later path
+        // (and request) fails instantly instead of retrying through 3 stacks.
+        if (res.statusCode === 403 && !playerDenial) {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (c: string) => { if (body.length < 64 * 1024) body += c; });
+          res.on("end", () => { if (looksLikeCfHardBlock(body)) noteHostHardBlock(url); resolve(null); });
+          res.on("error", () => resolve(null));
           return;
         }
         if (res.statusCode !== 200 && !playerDenial) { res.resume(); resolve(null); return; }
@@ -4802,6 +4840,8 @@ app.whenReady().then(() => {
   // times with a short per-attempt timeout and a small growing backoff so a
   // transient miss self-heals in well under a second instead of bubbling up.
   type FetchHtmlOpts = { url: string; referer?: string; attempts?: number; timeoutMs?: number; accept?: string };
+  // Renderer asks before spending anime3rb work (see hostHardBlocked).
+  ipcMain.handle("pantoufa:host-hard-blocked", (_evt, url: string): boolean => isHostHardBlocked(url));
   ipcMain.handle("pantoufa:fetch-html", async (_evt, opts: FetchHtmlOpts): Promise<string | null> => {
     // anime4up: go straight to the live mirror (see noteUp4Mirror) and hand the
     // renderer canonical w1.anime4up.rest links whichever host answered.
@@ -4886,6 +4926,9 @@ app.whenReady().then(() => {
   });
 
   async function fetchHtmlOnce(opts: FetchHtmlOpts): Promise<string | null> {
+    // Cloudflare FIREWALL block remembered for this host: every path (edge,
+    // Chromium, OS resolver) gets the same block page — fail instantly.
+    if (isHostHardBlocked(opts.url)) return null;
     // anime3rb's edge does NOT 404 unknown paths — it TARPITS them (the
     // connection hangs until our timeout), and a burst of stalled probes gets
     // the whole site blackholed for a while. Callers probing such hosts pass
@@ -4911,6 +4954,7 @@ app.whenReady().then(() => {
     // edge first so title/episode lookups avoid the 8–12 second timeout.
     const viaEdge = await fetchSourceViaWorkingEdge(opts.url, sourceHeaders, PER_ATTEMPT_TIMEOUT_MS);
     if (viaEdge) return viaEdge;
+    if (isHostHardBlocked(opts.url)) return null;
     // JSON endpoints (witanime's /new-episodes pager) 404 through Chromium's
     // net stack — it rewrites the request headers the route keys on — so ask
     // the plain Node client first and keep net.fetch as the DNS-block fallback.
@@ -4935,7 +4979,17 @@ app.whenReady().then(() => {
         });
         clearTimeout(t);
         if (res.url && res.url !== opts.url) noteUp4Mirror(opts.url, res.url);
-        if (res.ok) return await res.text();
+        if (res.ok) {
+          clearHostHardBlock(opts.url);
+          return await res.text();
+        }
+        if (res.status === 403) {
+          const body = await res.text().catch(() => "");
+          if (looksLikeCfHardBlock(body)) {
+            noteHostHardBlock(opts.url);
+            return null;
+          }
+        }
         // Retry the transient/edge statuses (rate-limit, Cloudflare, 5xx);
         // a hard 4xx (404/410) won't change on retry, so bail immediately.
         const retryable = res.status === 429 || res.status === 403 || res.status >= 500;

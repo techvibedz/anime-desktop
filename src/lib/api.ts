@@ -30,6 +30,7 @@ import {
   scrapeAnime3rbEpisodeServers,
   scrapeAnime3rbTitlePage,
   anime3rbExactSlugs,
+  isAnime3rbBlocked,
   tm_seasonNum,
   type RawServer,
 } from "./scraper";
@@ -757,7 +758,8 @@ export async function searchAnimeStream(
   // A true miss gets the closest Anime3rb catalog candidates. Fetch their
   // detail pages in parallel so the cards use real titles/posters rather than
   // exposing raw slugs.
-  if (sink.snapshot().length === 0) {
+  // (Skipped while anime3rb firewall-blocks us: the cards would open dead pages.)
+  if (sink.snapshot().length === 0 && !(await isAnime3rbBlocked())) {
     const fuzzy = await fuzzyCatalogP;
     const details = await Promise.all(fuzzy.slice(0, 3).map(async ({ slug, poster }) => {
       const url = `https://anime3rb.com/titles/${slug}`;
@@ -1084,6 +1086,7 @@ function rememberAnime3rbTitleUrl(animeTitle: string, url: string) {
 
 async function resolveAnime3rbTitleUrl(animeTitle: string): Promise<string | null> {
   if (!animeTitle) return null;
+  if (await isAnime3rbBlocked()) return null;
   const key = animeTitle.toLowerCase().trim();
   const cached = await peekAnime3rbTitleUrl(animeTitle);
   if (cached) return cached;
@@ -1198,6 +1201,8 @@ export async function fetchAnime3rbServers(animeTitle: string, epNumber: number,
   // 0) Already built (re-open or prefetch hit) — instant, no network.
   const mem = a3rbServersMem.get(memKey);
   if (mem && Date.now() - mem.ts < A3RB_SERVERS_TTL) return mem.servers;
+  // anime3rb firewall-blocks us (re-probed every 30 min): no doomed slug probes.
+  if (await isAnime3rbBlocked()) return [];
   // Title already proven absent from anime3rb this session — skip the slug
   // probes (they tarpit the edge) entirely.
   if (isDefinitiveMiss("anime3rb", animeTitle)) return [];
