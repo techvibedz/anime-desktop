@@ -71,6 +71,7 @@ const quiet = { info() {}, warn() {}, log() {} };
   const a3rb = { exports: {}, Date: { now: () => 1000 }, A3RB_SERVERS_TTL: 720000,
     a3rbServersMem: new Map([['test#1', { servers: oldServers, ts: 0 }]]),
     a3rbServersKey: (title, number) => `${title}#${number}`, isDefinitiveMiss: () => false,
+    isAnime3rbBlocked: async () => false,
     peekAnime3rbTitleUrl: async () => 'https://anime3rb.com/titles/test',
     scrapeAnime3rbEpisodeServers: async () => { episodeFetches++; return newServers; },
   };

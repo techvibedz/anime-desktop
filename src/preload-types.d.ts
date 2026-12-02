@@ -56,6 +56,7 @@ declare global {
       ) => Promise<string | null>;
       fetchJson: (opts: { url: string; method?: string; body?: string; headers?: Record<string, string> }) => Promise<string | null>;
       hostHardBlocked?: (url: string) => Promise<boolean>;
+      vid3rbResolutions?: (playerUrl: string) => Promise<number[]>;
       up4ResolveWatch?: (opts: { episodeUrl: string; ep: string; ids: string[] }) => Promise<(string | null)[]>;
       cfRender?: (opts: { url: string; marker?: string; rawText?: boolean; timeoutMs?: number }) => Promise<string | null>;
       clearImageChallenge?: (url: string) => Promise<boolean>;

@@ -939,8 +939,11 @@ async function a3rbFetch(
   url: string,
   opts?: { attempts?: number; timeoutMs?: number },
 ): Promise<string | null> {
-  // Skip the 700ms spacing queue too — the main process would fail it instantly.
-  if (await isAnime3rbBlocked()) return null;
+  // Confirmed firewall block: skip the 700ms spacing queue — the main process
+  // answers from the Wayback Machine (or fails) without touching anime3rb.
+  if (await isAnime3rbBlocked()) {
+    return (await window.pantoufa.fetchHtml?.(url, A3RB_BASE + "/", { attempts: 1, timeoutMs: 8000, ...opts })) ?? null;
+  }
   const turn = a3rbFetchQueue.then(async () => {
     const wait = a3rbLastFetchAt + A3RB_FETCH_SPACING_MS - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -1404,6 +1407,10 @@ export async function scrapeAnime3rbEpisodeServers(episodeUrl: string): Promise<
     const h = new URL(playerUrl).hostname.toLowerCase();
     if (!h || h.indexOf(".") < 0) return [];
   } catch { return []; }
+  // A Wayback-sourced episode page carries a vid3rb token from the capture
+  // moment; once expired every quality 403s. Show no anime3rb server then so
+  // the other sources play the episode instead of a dead one.
+  if (isVid3rbPlayerUrlExpired(playerUrl)) return [];
   // Expose each free quality as its own native server ("Anime3rb 1080p", …),
   // HIGHEST first so 1080p is the default that plays. The quality is encoded in
   // a `#vid3rb=<res>` fragment; the main-process extractVid3rb re-reads the
@@ -1421,30 +1428,22 @@ export async function scrapeAnime3rbEpisodeServers(episodeUrl: string): Promise<
   }));
 }
 
-// Parse the non-premium playable resolutions from a vid3rb player page. The
-// page declares `video_sources` twice — an empty [] then the real array — so
-// match the non-empty form. Premium-gated tiers ship an empty src and drop out.
-function parseVid3rbResolutions(html: string): number[] {
-  const m =
-    html.match(/video_sources\s*=\s*(\[\{[\s\S]*?\}\])\s*;/) ||
-    html.match(/video_sources\s*=\s*(\[\{[\s\S]*?\}\])/);
-  if (!m) return [];
-  let sources: { src?: string; res?: string; premium?: boolean }[] = [];
-  try { sources = JSON.parse(m[1]); } catch { return []; }
-  return sources
-    .filter((s) => s.src && /^https?:\/\//.test(s.src) && !s.premium)
-    .map((s) => parseInt(s.res || "0", 10) || 0)
-    .filter((r) => r > 0)
-    .sort((a, b) => b - a);
+// vid3rb gates a player's qualities behind Cloudflare Turnstile now, so the
+// main process reads them in the provider browser (see loadVid3rbSources in
+// electron/main.ts); that load also warms the cache used at play time.
+// Returns [] on any miss so the caller degrades to a single server.
+export async function listVid3rbResolutions(playerUrl: string): Promise<number[]> {
+  try { return (await window.pantoufa.vid3rbResolutions?.(playerUrl)) ?? []; } catch { return []; }
 }
 
-// List the available free resolutions for an anime3rb episode (e.g. [1080, 720,
-// 480]) from its player page. Returns [] on any fetch/parse miss so the caller
-// degrades to a single server.
-export async function listVid3rbResolutions(playerUrl: string): Promise<number[]> {
-  const html = await a3rbFetch(playerUrl, { attempts: 1, timeoutMs: 10000 });
-  if (!html) return [];
-  return parseVid3rbResolutions(html);
+/** True when a vid3rb player URL's signed `expires` (UNIX seconds) is past. */
+export function isVid3rbPlayerUrlExpired(playerUrl: string, now = Date.now()): boolean {
+  try {
+    const expires = Number(new URL(playerUrl).searchParams.get("expires"));
+    return Number.isFinite(expires) && expires > 0 && expires * 1000 <= now;
+  } catch {
+    return false;
+  }
 }
 
 /* ── anime3rb: anime (title) page → detail + full episode list ──

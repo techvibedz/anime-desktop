@@ -107,6 +107,9 @@ contextBridge.exposeInMainWorld("pantoufa", {
   // True while the main process remembers a Cloudflare firewall block on this
   // URL's host (anime3rb, late 2026) — callers skip that source's work.
   hostHardBlocked: (url: string) => ipcRenderer.invoke("pantoufa:host-hard-blocked", url) as Promise<boolean>,
+  // Free qualities of a vid3rb player, read in the provider browser (the page
+  // now gates them behind Cloudflare Turnstile).
+  vid3rbResolutions: (playerUrl: string) => ipcRenderer.invoke("pantoufa:vid3rb-resolutions", playerUrl) as Promise<number[]>,
   // anime4up: resolve hashed data-watch server ids to embed URLs (main process,
   // needs the live mirror's Origin).
   up4ResolveWatch: (opts: { episodeUrl: string; ep: string; ids: string[] }) =>

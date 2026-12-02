@@ -1186,3 +1186,105 @@ if (!ok) return { html: null };
 var pre = ${rawText ? "true" : "false"} && document.querySelector('body > pre');
 return { html: pre ? pre.textContent : document.documentElement.outerHTML };
 })();`;
+
+// ── vid3rb (anime3rb's player) ─────────────────────────────────────────────
+// The player no longer inlines its qualities: the page passes an invisible
+// Cloudflare Turnstile check, then XHRs /player/<id>/sources with that token
+// (a plain GET gets 422). The page is loaded in the provider browser so it runs
+// its own check like any visitor's browser; this document-start hook records
+// the reply. Top frame only — Turnstile's own iframe is left untouched — and
+// the hidden player is kept from playing.
+export const HOOK_VID3RB_SOURCES_BEFORE = `
+(function () {
+  if (window.top !== window) return true;
+  if (window.__pfVid3rbHook) return true;
+  window.__pfVid3rbHook = true;
+  window.__pfVid3rbSources = null;
+  window.__pfVid3rbStatus = 0;
+  try {
+    HTMLMediaElement.prototype.play = function () {
+      try { this.muted = true; this.pause(); } catch (e) {}
+      return Promise.resolve();
+    };
+  } catch (e) {}
+  try {
+    var X = window.XMLHttpRequest;
+    var origOpen = X.prototype.open;
+    var origSend = X.prototype.send;
+    X.prototype.open = function (method, url) {
+      this.__pfUrl = String(url || '');
+      return origOpen.apply(this, arguments);
+    };
+    X.prototype.send = function () {
+      var xhr = this;
+      var u = xhr.__pfUrl || '';
+      if (u.indexOf('/player/') >= 0 && u.indexOf('/sources?') >= 0) {
+        xhr.addEventListener('load', function () {
+          window.__pfVid3rbStatus = xhr.status;
+          try { window.__pfVid3rbRetryAfter = xhr.getResponseHeader('retry-after'); } catch (e) {}
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try { window.__pfVid3rbSources = JSON.parse(xhr.responseText); } catch (e) {}
+          }
+        });
+      }
+      return origSend.apply(this, arguments);
+    };
+  } catch (e) {}
+  return true;
+})();
+`;
+
+// Resolves {sources, ua} | {html, ua} (legacy inline page) | {error}. Never
+// touches the challenge: a visible (managed) Turnstile, a rejected token or a
+// firewall page resolve an error right away so the app moves on.
+export const COLLECT_VID3RB_SOURCES_AFTER = (timeoutMs = 25000) => `(function(){
+  var started = Date.now();
+  var deadline = started + ${Math.max(5000, timeoutMs)};
+  function blocked() {
+    var t = (document.title || '') + ' ' + ((document.body && document.body.innerText) || '').slice(0, 2000);
+    return /Sorry, you have been blocked|You are unable to access/i.test(t);
+  }
+  function challengeVisible() {
+    var cw = document.querySelector('.captcha-wrapper');
+    if (!cw) return false;
+    try { return window.getComputedStyle(cw).display !== 'none' && Date.now() - started > 1500; } catch (e) { return false; }
+  }
+  return new Promise(function (resolve) {
+    function tick() {
+      var s = window.__pfVid3rbSources;
+      if (s && typeof s.length === 'number') { resolve({ sources: s, ua: navigator.userAgent }); return; }
+      if (blocked()) { resolve({ error: 'source firewall block (cf-hard-block)' }); return; }
+      var st = window.__pfVid3rbStatus;
+      if (st && (st < 200 || st > 299)) { resolve({ error: 'vid3rb turnstile rejected (' + st + ')', status: st, retryAfter: window.__pfVid3rbRetryAfter || null }); return; }
+      if (challengeVisible()) { resolve({ error: 'vid3rb turnstile needs interaction' }); return; }
+      var html = document.documentElement ? document.documentElement.outerHTML : '';
+      if (/video_sources\\s*=\\s*\\[\\{/.test(html)) { resolve({ html: html, ua: navigator.userAgent }); return; }
+      if (Date.now() > deadline) { resolve({ error: 'vid3rb sources timed out' }); return; }
+      setTimeout(tick, 250);
+    }
+    tick();
+  });
+})();`;
+
+// anime3rb page rendered in a real browser after the HTTP paths saw
+// Cloudflare's firewall page (its fingerprint may still pass). Resolves
+// {html} | {blocked: true} | {html: null}; a firewall page returns at once
+// instead of waiting out the timeout.
+export const EXTRACT_A3RB_RENDERED = (timeoutMs = 20000) => `(function(){
+  var deadline = Date.now() + ${Math.max(3000, timeoutMs)};
+  return new Promise(function (resolve) {
+    function tick() {
+      var title = document.title || '';
+      var text = ((document.body && document.body.innerText) || '').slice(0, 2000);
+      if (/Sorry, you have been blocked|You are unable to access/i.test(title + ' ' + text)) { resolve({ blocked: true }); return; }
+      var challenge = /Just a moment|Checking your browser|cf-please-wait/i.test(title + ' ' + text);
+      if (!challenge && document.readyState !== 'loading') {
+        var html = document.documentElement ? document.documentElement.outerHTML : '';
+        if (/anime3rb|itemListElement|\\/titles\\//i.test(html)) { resolve({ html: html }); return; }
+      }
+      if (Date.now() > deadline) { resolve({ html: null }); return; }
+      setTimeout(tick, 400);
+    }
+    tick();
+  });
+})();`;

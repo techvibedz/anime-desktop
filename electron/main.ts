@@ -43,7 +43,14 @@ process.on("warning", (warning: { name?: string; message?: string }) => {
 import { autoUpdater } from "electron-updater";
 import { enqueue, tryFastPathRequest, cancelBackgroundJobs, type ScrapeJob } from "./scraper/host";
 import { resetEdgeTunnel, startEdgeTunnel } from "./edgeTunnel";
-import { EXTRACT_VIDEO_URL, VIDEO_HOOK_INSTALL } from "../shared/scrape-scripts";
+import {
+  COLLECT_VID3RB_SOURCES_AFTER,
+  EXTRACT_A3RB_RENDERED,
+  EXTRACT_VIDEO_URL,
+  HOOK_VID3RB_SOURCES_BEFORE,
+  VIDEO_HOOK_INSTALL,
+} from "../shared/scrape-scripts";
+import { fetchArchiveHtml } from "./a3rbArchive";
 
 const isDev = !app.isPackaged;
 const DEV_URL = "http://localhost:5173";
@@ -1941,12 +1948,23 @@ function hostCooldownRemaining(host: string): number {
 }
 
 // Cloudflare FIREWALL blocks ("Sorry, you have been blocked"). anime3rb.com and
-// video.vid3rb.com started serving this to every visitor in late 2026 (the
-// site moved its library to a premium Stremio addon). Unlike a challenge it
-// never clears, so the host is skipped for 30 min, then one GET re-probes it;
-// real content clears the mark and anime3rb comes back on its own.
-const HARD_BLOCK_MS = 30 * 60_000;
+// video.vid3rb.com serve this to some networks (late 2026). The HTTP paths only
+// note that they SAW it (firewallSeenUntil): a real browser often still passes,
+// so a host is marked hard-blocked only after the provider browser is refused
+// too (see anime3rbFallback). Then it is skipped for 10 min — Cloudflare's
+// per-IP rulings cycle in minutes — and one request re-probes it.
+const HARD_BLOCK_MS = 10 * 60_000;
+const FIREWALL_SEEN_MS = 2 * 60_000;
 const hardBlockedUntil = new Map<string, number>();
+const firewallSeenUntil = new Map<string, number>();
+function noteFirewallSeen(url: string): void {
+  const h = hardBlockHost(url);
+  if (h) firewallSeenUntil.set(h, Date.now() + FIREWALL_SEEN_MS);
+}
+function firewallSeenRecently(url: string): boolean {
+  const h = hardBlockHost(url);
+  return !!h && (firewallSeenUntil.get(h) ?? 0) > Date.now();
+}
 function looksLikeCfHardBlock(html: string): boolean {
   return /Sorry, you have been blocked|You are unable to access|id=["']cf-error-details["'][\s\S]{0,4000}?(block_headline|Why have I been blocked)/i.test(html);
 }
@@ -1960,12 +1978,15 @@ function isHostHardBlocked(url: string): boolean {
 function noteHostHardBlock(url: string): void {
   const h = hardBlockHost(url);
   if (!h) return;
-  if (!isHostHardBlocked(url)) console.warn(`[cf] ${h} is firewall-blocked; skipping it for 30 min`);
+  if (!isHostHardBlocked(url)) console.warn(`[cf] ${h} is firewall-blocked (browser refused too); skipping it for 10 min`);
   hardBlockedUntil.set(h, Date.now() + HARD_BLOCK_MS);
 }
 function clearHostHardBlock(url: string): void {
   const h = hardBlockHost(url);
-  if (h) hardBlockedUntil.delete(h);
+  if (h) {
+    hardBlockedUntil.delete(h);
+    firewallSeenUntil.delete(h);
+  }
 }
 
 async function awaitHostCooldown(urlOrHost: string, capMs = 5000): Promise<void> {
@@ -2222,13 +2243,13 @@ async function fetchSourceViaWorkingEdge(url: string, headers: Record<string, st
           resolve(EDGE_REDIRECT + new URL(location, url).toString());
           return;
         }
-        // anime3rb's Cloudflare FIREWALL page: remember it so every later path
-        // (and request) fails instantly instead of retrying through 3 stacks.
+        // anime3rb's Cloudflare FIREWALL page: note it so this request skips the other
+        // HTTP stacks and the provider browser decides (see anime3rbFallback).
         if (res.statusCode === 403 && !playerDenial) {
           let body = "";
           res.setEncoding("utf8");
           res.on("data", (c: string) => { if (body.length < 64 * 1024) body += c; });
-          res.on("end", () => { if (looksLikeCfHardBlock(body)) noteHostHardBlock(url); resolve(null); });
+          res.on("end", () => { if (looksLikeCfHardBlock(body)) noteFirewallSeen(url); resolve(null); });
           res.on("error", () => resolve(null));
           return;
         }
@@ -2588,13 +2609,11 @@ async function extractMp4upload(
   return null;
 }
 
-// anime3rb's first-party video host (video.vid3rb.com). The /player/<uuid>
-// page inlines a `video_sources` JSON array carrying direct tokenized .mp4
-// URLs per quality (480p/720p/1080p), so a single cheap GET yields a stream
-// the custom player plays natively — the CDN URLs answer Range requests,
-// need no Referer, and aren't IP-locked (their signed redirect carries
-// noip=yes). Premium-gated qualities ship with an empty src and are skipped.
-// Tokens expire in ~40 minutes, which is why extraction happens at play time
+// anime3rb's first-party video host (video.vid3rb.com). Its /player/<uuid>
+// page yields direct tokenized .mp4 URLs per quality (480p/720p/1080p) — see
+// loadVid3rbSources for how they are obtained now. The CDN URLs answer Range
+// requests and aren't IP-locked (their signed redirect carries noip=yes).
+// Premium-gated qualities ship with an empty src and are skipped.
 // The vid3rb CDN resolves /video/<id> with a 302 to a files-N edge; roughly
 // one edge in six hangs the connection forever (measured: readyState 0 for
 // 22s until the stall watchdog stepped a quality down — the "anime3rb loads
@@ -2627,6 +2646,121 @@ async function probeVid3rbEdge(src: string, headers: Record<string, string>): Pr
     if (attempt < 2) await new Promise((r) => setTimeout(r, 400));
   }
   return null;
+}
+
+// ── vid3rb sources (mobile loadVid3rbSources parity) ────────────────────────
+// The player page no longer inlines `video_sources`: it passes an invisible
+// Cloudflare Turnstile check and XHRs /player/<id>/sources with the token (a
+// plain GET gets 422 "cf token required"). So the page is loaded in the
+// provider browser (WebView2 on Windows — CDP-attached slots don't pass
+// Cloudflare's checks), which runs the check like any visitor; the injected
+// hook captures the reply. List-build and play share one load per player URL;
+// the src tokens live ~40 min, so the cache stays well under that.
+type Vid3rbSource = { src: string; res: number; label?: string };
+type Vid3rbSources = { sources: Vid3rbSource[]; ua?: string; cached?: boolean };
+const VID3RB_SOURCES_TTL_MS = 25 * 60_000;
+const vid3rbSourceCache = new Map<string, Vid3rbSources & { ts: number }>();
+const vid3rbSourceInflight = new Map<string, Promise<Vid3rbSources | null>>();
+
+function normalizeVid3rbSources(value: unknown): Vid3rbSource[] {
+  const list = Array.isArray(value) ? value : [];
+  return list
+    .filter((s): s is { src: string; res?: unknown; label?: unknown; premium?: unknown } =>
+      !!s && typeof s.src === "string" && /^https?:\/\//.test(s.src) && !s.premium)
+    .map((s) => ({ src: s.src, res: parseInt(String(s.res ?? "0"), 10) || 0, label: typeof s.label === "string" ? s.label : undefined }))
+    .sort((a, b) => b.res - a.res);
+}
+
+function parseInlineVid3rbSources(html: string): Vid3rbSource[] {
+  const m = html.match(/video_sources\s*=\s*(\[\{[\s\S]*?\}\])\s*;/) || html.match(/video_sources\s*=\s*(\[\{[\s\S]*?\}\])/);
+  if (!m) return [];
+  try { return normalizeVid3rbSources(JSON.parse(m[1])); } catch { return []; }
+}
+
+async function loadVid3rbSources(playerUrl: string): Promise<Vid3rbSources | null> {
+  const hit = vid3rbSourceCache.get(playerUrl);
+  if (hit && Date.now() - hit.ts < VID3RB_SOURCES_TTL_MS) return { sources: hit.sources, ua: hit.ua, cached: true };
+  if (hit) vid3rbSourceCache.delete(playerUrl);
+  const running = vid3rbSourceInflight.get(playerUrl);
+  if (running) return running;
+  const job = (async (): Promise<Vid3rbSources | null> => {
+    if (isHostHardBlocked(playerUrl)) return null;
+    // vid3rb rate-limits per IP: honour a recorded cooldown before loading.
+    await awaitHostCooldown(playerUrl);
+    const r = (await enqueue({
+      url: playerUrl,
+      injectBefore: HOOK_VID3RB_SOURCES_BEFORE,
+      injectAfter: COLLECT_VID3RB_SOURCES_AFTER(25000),
+      timeoutMs: 32000,
+      priority: true,
+      stopAfter: true,
+    }).catch((e: unknown) => ({ error: String((e as Error)?.message ?? e) }))) as
+      { sources?: unknown; html?: string; ua?: string; error?: string; status?: number; retryAfter?: string | null } | null;
+    // The page's /sources call was throttled: record it like the HTTP paths do.
+    if (r?.status === 429 || r?.status === 503) {
+      const retryAfter = retryAfterMs(r.retryAfter ?? null);
+      noteHostThrottle(hostFrom(playerUrl), retryAfter);
+    }
+    const sources = r?.sources !== undefined ? normalizeVid3rbSources(r.sources)
+      : r?.html ? parseInlineVid3rbSources(r.html) : [];
+    if (!sources.length) {
+      console.warn(`[vid3rb] no sources: ${r?.error || "empty reply"}`);
+      // A real browser was refused: a confirmed ban.
+      if (/cf-hard-block/.test(r?.error || "")) noteHostHardBlock(playerUrl);
+      return null;
+    }
+    const got = { sources, ua: typeof r?.ua === "string" ? r.ua : undefined };
+    vid3rbSourceCache.set(playerUrl, { ...got, ts: Date.now() });
+    return got;
+  })().finally(() => { vid3rbSourceInflight.delete(playerUrl); });
+  vid3rbSourceInflight.set(playerUrl, job);
+  return job;
+}
+
+// ── anime3rb pages: browser retry + Wayback (mobile fetchAnime3rbHtml parity) ──
+// When the HTTP paths got Cloudflare's firewall page, the provider browser
+// tries the page (its fingerprint often passes). Only if it is refused too is
+// anime3rb.com marked hard-blocked; while it is, pages come from the Wayback
+// Machine so the catalog, synopses and episode lists still load (playback
+// falls through to the other sources — archived player tokens are dead).
+const A3RB_PAGE_RE = /anime3rb|itemListElement|\/titles\//i;
+let a3rbBrowserVerdict: Promise<void> | null = null;
+
+function isAnime3rbComUrl(url: string): boolean {
+  try { return /(^|\.)anime3rb\.com$/i.test(new URL(url).hostname); } catch { return false; }
+}
+
+async function renderA3rbInBrowser(url: string): Promise<{ html?: string | null; blocked?: boolean } | null> {
+  try {
+    return (await enqueue({ url, injectAfter: EXTRACT_A3RB_RENDERED(20000), timeoutMs: 25000, stopAfter: true })) as
+      { html?: string | null; blocked?: boolean } | null;
+  } catch {
+    return null;
+  }
+}
+
+async function anime3rbFallback(url: string): Promise<string | null> {
+  if (!isAnime3rbComUrl(url)) return null;
+  // A burst of requests waits for the first browser verdict instead of
+  // spawning a browser each.
+  if (a3rbBrowserVerdict) await a3rbBrowserVerdict;
+  if (!isHostHardBlocked(url) && firewallSeenRecently(url)) {
+    let release: () => void = () => {};
+    const verdict = !a3rbBrowserVerdict;
+    if (verdict) a3rbBrowserVerdict = new Promise<void>((r) => { release = r; });
+    try {
+      const r = await renderA3rbInBrowser(url);
+      if (r?.html && A3RB_PAGE_RE.test(r.html) && !looksLikeCfHardBlock(r.html)) {
+        clearHostHardBlock(url);
+        return r.html;
+      }
+      if (r?.blocked) noteHostHardBlock(url);
+    } finally {
+      if (verdict) { a3rbBrowserVerdict = null; release(); }
+    }
+  }
+  if (!isHostHardBlocked(url)) return null;
+  return fetchArchiveHtml(url, (h) => A3RB_PAGE_RE.test(h) && !looksLikeCfHardBlock(h) && !/Just a moment/i.test(h));
 }
 
 // ── Google Drive (witanime's "google" server on older shows) ────────────────
@@ -2689,7 +2823,8 @@ async function extractGoogleDrive(iframeUrl: string): Promise<{ url: string; typ
   return null;
 }
 
-// (the resolve cache is 90s) rather than when the server list is built.
+// Tokens expire in ~40 minutes, so sources are resolved at play time (the
+// resolve cache is 90s), reusing the list-build load when it is still fresh.
 async function extractVid3rb(
   playerUrlWithHint: string,
 ): Promise<{ url: string; type: "hls" | "mp4" } | null> {
@@ -2703,84 +2838,48 @@ async function extractVid3rb(
     desiredRes = parseInt(playerUrlWithHint.slice(hashIdx + "#vid3rb=".length), 10) || 0;
     playerUrl = playerUrlWithHint.slice(0, hashIdx);
   }
-  // Two cheap attempts: the player page is a static ~7KB GET that answers in
-  // well under a second when the token is alive, and a dead/expired one gets a
-  // fast 403 — so a hang here means the edge is tarpitting, and waiting out a
-  // third 8s timeout just stalls the click. The AbortSignal bounds every
-  // attempt; without it a tarpitted fetch sat for Chromium's multi-minute
-  // default and the server looked "stuck loading" instead of failing over.
-  const headers = {
-    "User-Agent": PLAYBACK_UA,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "ar,en;q=0.9",
-    "Referer": "https://anime3rb.com/",
-    "X-Pantoufa-Proxy": "1",
-  };
-  let html: string | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await awaitHostCooldown(playerUrl);
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 600 * attempt));
-    try {
-      const resp = await session.defaultSession.fetch(playerUrl, {
-        method: "GET",
-        signal: AbortSignal.timeout(8000),
-        headers,
-        redirect: "follow",
-        cache: "no-store",
-      });
-      console.info(`[extractVid3rb] GET ${playerUrl} (try ${attempt + 1}) → ${resp.status}`);
-      const retryAfter = retryAfterMs(resp.headers.get("retry-after"));
-      if (resp.status === 429 || (resp.status === 503 && retryAfter > 0))
-        noteHostThrottle(hostFrom(playerUrl), retryAfter);
-      if (resp.ok) { html = await resp.text(); break; }
-      // A dead player-page token answers 401/403 — retrying the same URL can
-      // never help and used to burn 8s×2 plus a system-DNS attempt on every
-      // "anime3rb never runs" click before failing over.
-      if (resp.status === 401 || resp.status === 403 || resp.status === 404 || resp.status === 410) return null;
-    } catch (e) {
-      console.warn(`[extractVid3rb] fetch failed (try ${attempt + 1}):`, e);
+  for (let round = 0; round < 2; round++) {
+    const got = await loadVid3rbSources(playerUrl);
+    if (!got) {
+      // A Turnstile token occasionally isn't issued on the first load.
+      if (round === 0) { await new Promise((r) => setTimeout(r, 800)); continue; }
+      return null;
     }
-    // Chromium's forced DoH can fail where the OS resolver still works.
-    if (attempt === 0) {
-      html = await fetchViaSystemDns(playerUrl, headers, 8000);
-      if (html) break;
+    // Resolve the CDN redirect with the UA the sources were minted for.
+    const headers = {
+      "User-Agent": got.ua || PLAYBACK_UA,
+      "Accept": "*/*",
+      "Accept-Language": "ar,en;q=0.9",
+      "Referer": "https://anime3rb.com/",
+      "X-Pantoufa-Proxy": "1",
+    };
+    // Candidate order (mobile parity): exact requested quality, then the
+    // nearest lower quality, then the remaining sources highest-first.
+    const free = got.sources;
+    const ordered: Vid3rbSource[] = [];
+    const exact = desiredRes > 0 ? free.find((s) => s.res === desiredRes) : undefined;
+    if (exact) ordered.push(exact);
+    if (desiredRes > 0) {
+      for (const s of free) if (s !== exact && s.res > 0 && s.res <= desiredRes) ordered.push(s);
     }
-  }
-  if (!html) return null;
-  // The page declares `video_sources` twice — an empty [] then the real array.
-  const m = html.match(/video_sources\s*=\s*(\[\{[\s\S]*?\}\])\s*;/);
-  if (!m) { console.warn("[extractVid3rb] no video_sources in player HTML"); return null; }
-  let sources: { src?: string; res?: string; label?: string; premium?: boolean }[] = [];
-  try { sources = JSON.parse(m[1]); } catch { return null; }
-  const free = sources
-    .filter((s) => s.src && /^https?:\/\//.test(s.src) && !s.premium)
-    .map((s) => ({ src: s.src as string, res: parseInt(s.res || "0", 10) || 0, label: s.label }))
-    .sort((a, b) => b.res - a.res);
-  if (free.length === 0) { console.warn("[extractVid3rb] no playable (non-premium) source"); return null; }
-  // Candidate order (mobile parity): exact requested quality, then the nearest
-  // lower quality, then the remaining sources highest-first.
-  const ordered: typeof free = [];
-  const exact = desiredRes > 0 ? free.find((s) => s.res === desiredRes) : undefined;
-  if (exact) ordered.push(exact);
-  if (desiredRes > 0) {
-    for (const s of free) if (s !== exact && s.res > 0 && s.res <= desiredRes) ordered.push(s);
-  }
-  for (const s of free) if (!ordered.includes(s)) ordered.push(s);
-  const candidates = ordered.slice(0, 4);
-
-  for (const candidate of candidates) {
-    const validated = await probeVid3rbEdge(candidate.src, headers);
-    if (validated) {
-      console.info(`[extractVid3rb] ${candidate.label || candidate.res || "?"}p edge ok → ${validated}`);
-      return { url: validated, type: /\.m3u8(\?|$)/i.test(validated) ? "hls" : "mp4" };
+    for (const s of free) if (!ordered.includes(s)) ordered.push(s);
+    for (const candidate of ordered.slice(0, 4)) {
+      const validated = await probeVid3rbEdge(candidate.src, headers);
+      if (validated) {
+        console.info(`[extractVid3rb] ${candidate.res || "?"}p edge ok → ${validated}`);
+        return { url: validated, type: /\.m3u8(\?|$)/i.test(validated) ? "hls" : "mp4" };
+      }
+      console.warn(`[extractVid3rb] ${candidate.res || "?"}p edge not answering, trying next`);
     }
-    console.warn(`[extractVid3rb] ${candidate.label || candidate.res || "?"}p edge not answering, trying next`);
+    // Cached tokens may have gone stale: reload fresh sources once.
+    if (got.cached && round === 0) { vid3rbSourceCache.delete(playerUrl); continue; }
+    // No edge validated: hand over the best raw URL anyway so the player (and
+    // its own re-extract/step-down path) can still try instead of failing hard.
+    const fallback = (exact || free[0]).src;
+    console.warn(`[extractVid3rb] no edge validated; returning raw ${fallback}`);
+    return { url: fallback, type: /\.m3u8(\?|$)/i.test(fallback) ? "hls" : "mp4" };
   }
-  // No edge validated: hand over the best raw URL anyway so the player (and
-  // its own re-extract/step-down path) can still try instead of failing hard.
-  const fallback = (exact || free[0]).src;
-  console.warn(`[extractVid3rb] no edge validated; returning raw ${fallback}`);
-  return { url: fallback, type: /\.m3u8(\?|$)/i.test(fallback) ? "hls" : "mp4" };
+  return null;
 }
 
 // Progressive bodies stream with the original Range; only buffered HLS
@@ -4842,12 +4941,23 @@ app.whenReady().then(() => {
   type FetchHtmlOpts = { url: string; referer?: string; attempts?: number; timeoutMs?: number; accept?: string };
   // Renderer asks before spending anime3rb work (see hostHardBlocked).
   ipcMain.handle("pantoufa:host-hard-blocked", (_evt, url: string): boolean => isHostHardBlocked(url));
+  // Free qualities of a vid3rb player (e.g. [1080, 720, 480]); also warms the
+  // source cache extractVid3rb reuses at play time.
+  ipcMain.handle("pantoufa:vid3rb-resolutions", async (_evt, playerUrl: string): Promise<number[]> => {
+    try {
+      if (!/(^|\.)vid3rb\.com$/i.test(new URL(playerUrl).hostname)) return [];
+    } catch { return []; }
+    const got = await loadVid3rbSources(playerUrl);
+    return got ? got.sources.map((s) => s.res).filter((r) => r > 0) : [];
+  });
   ipcMain.handle("pantoufa:fetch-html", async (_evt, opts: FetchHtmlOpts): Promise<string | null> => {
     // anime4up: go straight to the live mirror (see noteUp4Mirror) and hand the
     // renderer canonical w1.anime4up.rest links whichever host answered.
     const requested = opts.url;
     const isUp4 = (() => { try { return isUp4Host(new URL(requested).hostname); } catch { return false; } })();
-    if (!isUp4) return fetchHtmlOnce(opts);
+    // anime3rb: browser retry when the HTTP paths saw the firewall page, then
+    // Wayback once the host is confirmed blocked (no-op for other hosts).
+    if (!isUp4) return (await fetchHtmlOnce(opts)) ?? (await anime3rbFallback(opts.url));
     const target = up4FetchUrl(requested);
     let html = await fetchHtmlOnce({ ...opts, url: target });
     // The remembered mirror rotated away — retry via the canonical host, whose
@@ -4954,7 +5064,7 @@ app.whenReady().then(() => {
     // edge first so title/episode lookups avoid the 8–12 second timeout.
     const viaEdge = await fetchSourceViaWorkingEdge(opts.url, sourceHeaders, PER_ATTEMPT_TIMEOUT_MS);
     if (viaEdge) return viaEdge;
-    if (isHostHardBlocked(opts.url)) return null;
+    if (isHostHardBlocked(opts.url) || firewallSeenRecently(opts.url)) return null;
     // JSON endpoints (witanime's /new-episodes pager) 404 through Chromium's
     // net stack — it rewrites the request headers the route keys on — so ask
     // the plain Node client first and keep net.fetch as the DNS-block fallback.
@@ -4986,7 +5096,7 @@ app.whenReady().then(() => {
         if (res.status === 403) {
           const body = await res.text().catch(() => "");
           if (looksLikeCfHardBlock(body)) {
-            noteHostHardBlock(opts.url);
+            noteFirewallSeen(opts.url);
             return null;
           }
         }

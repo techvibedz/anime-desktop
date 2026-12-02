@@ -16,53 +16,93 @@ function run(source, context) {
     Date, Promise, setTimeout, A3RB_BASE: 'https://anime3rb.com',
     window: { pantoufa: { fetchHtml: async () => { starts.push(Date.now()); return 'ok'; } } },
   };
-  run(`${gate}\nglobalThis.a3rbFetch = a3rbFetch;`, gateContext);
+  // The gate slice carries exported helpers; vm scripts can't parse `export`.
+  const gateSrc = gate.replace(/^export /gm, '');
+  run(`${gateSrc}\nglobalThis.a3rbFetch = a3rbFetch;`, gateContext);
   await Promise.all([1, 2, 3].map((n) => gateContext.a3rbFetch(`https://anime3rb.com/episode/test/${n}`)));
   assert.equal(starts.length, 3);
   assert.ok(starts[1] - starts[0] >= 650 && starts[2] - starts[1] >= 650, 'Anime3rb requests stay spaced');
+  const blockedAsks = [];
+  const blockedContext = {
+    Date, Promise, setTimeout, A3RB_BASE: 'https://anime3rb.com',
+    window: { pantoufa: { hostHardBlocked: async () => true, fetchHtml: async (url) => { blockedAsks.push(Date.now()); return 'archived:' + url; } } },
+  };
+  run(`${gateSrc}\nglobalThis.a3rbFetch = a3rbFetch;`, blockedContext);
+  const blockedT0 = Date.now();
+  const archived = await Promise.all([1, 2].map((n) => blockedContext.a3rbFetch(`https://anime3rb.com/titles/t${n}`)));
+  assert.deepEqual(archived, ['archived:https://anime3rb.com/titles/t1', 'archived:https://anime3rb.com/titles/t2'], 'blocked anime3rb still asks main (Wayback)');
+  assert.ok(Date.now() - blockedT0 < 400, 'blocked anime3rb skips the spacing queue');
 
   const main = fs.readFileSync('electron/main.ts', 'utf8');
   const fn = main.match(/async function probeVid3rbEdge[\s\S]*?(?=function registerVideoProxy)/)?.[0];
   const { isIP } = require('node:net');
   assert.ok(fn, 'Anime3rb player extractor found');
-  const playerHtml = 'video_sources = [{"src":"https://video.vid3rb.com/1080.mp4","res":"1080"},{"src":"https://video.vid3rb.com/720.mp4","res":"720"}];';
-  let fallbackCalls = 0;
-  const okProbe = (url) => ({ ok: true, status: 206, url, arrayBuffer: async () => new ArrayBuffer(2) });
-  const playerContext = {
-    session: { defaultSession: { fetch: async (url) => {
-      // The player PAGE fetch fails (forces the system-DNS fallback); the edge
-      // probes succeed so the validated candidate is returned.
-      if (/\.mp4/.test(url)) return okProbe(url);
-      throw new Error('Chromium DNS unavailable');
-    } } },
-    fetchViaSystemDns: async () => { fallbackCalls++; return playerHtml; },
-    PLAYBACK_UA: 'test', AbortSignal, setTimeout, console, URL,
-    // main.ts host-throttle helper, defined outside the extracted slice; the
-    // throttle behavior itself is exercised by check-host-throttle.cjs.
-    awaitHostCooldown: async () => {},
+  // vid3rb gates its qualities behind Turnstile: they come from a provider-
+  // browser job (mocked here), never from a GET of the player page.
+  const browserReply = {
+    sources: [
+      { src: 'https://video.vid3rb.com/1080.mp4', res: '1080', label: '1080p' },
+      { src: 'https://video.vid3rb.com/720.mp4', res: '720', label: '720p' },
+      { src: '', res: '2160', premium: true },
+    ],
+    ua: 'EdgeWebView2/1.0',
   };
-  run(`${fn}\nglobalThis.extractVid3rb = extractVid3rb;`, playerContext);
-  const result = await playerContext.extractVid3rb('https://video.vid3rb.com/player/test#vid3rb=720');
+  const okProbe = (url) => ({ ok: true, status: 206, url, arrayBuffer: async () => new ArrayBuffer(2) });
+  const makePlayerContext = (opts = {}) => {
+    const ctx = {
+      jobs: [], probes: [], hardBlocked: [], throttled: [],
+      session: { defaultSession: { fetch: async (url, init) => {
+        ctx.probes.push({ url, ua: init.headers['User-Agent'] });
+        if (opts.dead && opts.dead(url, ctx)) throw new Error('edge tarpit');
+        if (/\.mp4/.test(url)) return okProbe(url);
+        throw new Error('player page must not be fetched directly');
+      } } },
+      enqueue: async (job) => { ctx.jobs.push(job); return opts.reply ? opts.reply(ctx) : browserReply; },
+      HOOK_VID3RB_SOURCES_BEFORE: 'HOOK', COLLECT_VID3RB_SOURCES_AFTER: () => 'COLLECT', EXTRACT_A3RB_RENDERED: () => 'RENDER',
+      isHostHardBlocked: () => false, noteHostHardBlock: (url) => ctx.hardBlocked.push(url),
+      firewallSeenRecently: () => false, clearHostHardBlock: () => {}, looksLikeCfHardBlock: () => false, fetchArchiveHtml: async () => null,
+      // Throttle helpers live outside the slice (behavior: check-host-throttle.cjs).
+      awaitHostCooldown: async () => {}, retryAfterMs: () => 0, hostFrom: (u) => new URL(u).hostname,
+      noteHostThrottle: (host) => ctx.throttled.push(host),
+      PLAYBACK_UA: 'test', AbortSignal, setTimeout, console, URL, Map, Promise, Date,
+    };
+    run(`${fn}\nglobalThis.extractVid3rb = extractVid3rb;`, ctx);
+    return ctx;
+  };
+
+  const player = makePlayerContext();
+  const result = await player.extractVid3rb('https://video.vid3rb.com/player/test#vid3rb=720');
   assert.equal(result.url, 'https://video.vid3rb.com/720.mp4');
-  assert.equal(fallbackCalls, 1);
+  assert.equal(player.jobs.length, 1);
+  assert.equal(player.jobs[0].url, 'https://video.vid3rb.com/player/test', 'fragment never reaches the browser');
+  assert.equal(player.jobs[0].injectBefore, 'HOOK');
+  assert.equal(player.probes[0].ua, 'EdgeWebView2/1.0', 'CDN redirect resolved with the UA the sources were minted for');
+  // Same player again (e.g. list-build then play): one browser load total.
+  await player.extractVid3rb('https://video.vid3rb.com/player/test#vid3rb=1080');
+  assert.equal(player.jobs.length, 1, 'sources reused from cache');
 
   // A dead requested quality must fall through to the next candidate instead
   // of being handed to the player (mobile parity edge validation).
-  let fallbackCalls2 = 0;
-  const dead720Context = {
-    session: { defaultSession: { fetch: async (url) => {
-      if (/720\.mp4/.test(url)) throw new Error('edge tarpit');
-      if (/\.mp4/.test(url)) return okProbe(url);
-      throw new Error('Chromium DNS unavailable');
-    } } },
-    fetchViaSystemDns: async () => { fallbackCalls2++; return playerHtml; },
-    PLAYBACK_UA: 'test', AbortSignal, setTimeout, console, URL,
-    awaitHostCooldown: async () => {},
-  };
-  run(`${fn}\nglobalThis.extractVid3rb = extractVid3rb;`, dead720Context);
-  const fallbackResult = await dead720Context.extractVid3rb('https://video.vid3rb.com/player/test#vid3rb=720');
+  const dead720 = makePlayerContext({ dead: (url) => /720\.mp4/.test(url) });
+  const fallbackResult = await dead720.extractVid3rb('https://video.vid3rb.com/player/test#vid3rb=720');
   assert.equal(fallbackResult.url, 'https://video.vid3rb.com/1080.mp4', 'dead quality falls to the next validated edge');
-  assert.equal(fallbackCalls2, 1);
+
+  // Cached tokens gone stale: one fresh browser load, then play.
+  const stale = makePlayerContext({ dead: (_url, ctx) => ctx.jobs.length < 2 });
+  await stale.extractVid3rb('https://video.vid3rb.com/player/s#vid3rb=720');
+  const staleResult = await stale.extractVid3rb('https://video.vid3rb.com/player/s#vid3rb=720');
+  assert.equal(stale.jobs.length, 2, 'stale cache reloads once');
+  assert.equal(staleResult.url, 'https://video.vid3rb.com/720.mp4');
+
+  // A firewall page in the real browser is a confirmed ban.
+  const banned = makePlayerContext({ reply: () => ({ error: 'source firewall block (cf-hard-block)' }) });
+  assert.equal(await banned.extractVid3rb('https://video.vid3rb.com/player/b'), null);
+  assert.deepEqual(banned.hardBlocked.slice(0, 1), ['https://video.vid3rb.com/player/b']);
+
+  // The page's /sources call throttled (429): cooldown recorded for the host.
+  const throttled = makePlayerContext({ reply: () => ({ error: 'vid3rb turnstile rejected (429)', status: 429, retryAfter: '5' }) });
+  assert.equal(await throttled.extractVid3rb('https://video.vid3rb.com/player/t'), null);
+  assert.ok(throttled.throttled.includes('video.vid3rb.com'), '429 from /sources records a host cooldown');
 
   // Source-edge resolution: Google's answer for anime4up/anime3rb is the parked
   // black-hole anycast (188.114.96/97.x); Cloudflare's is the reachable edge.
@@ -136,5 +176,5 @@ function run(source, context) {
     new Promise((resolve) => setTimeout(() => resolve('HUNG'), 3000)),
   ]);
   assert.equal(deadResult, null, 'all-black-holed candidates settle null instead of hanging');
-  console.log('PASS Anime3rb request spacing, player DNS fallback, and source-edge probing');
+  console.log('PASS Anime3rb request spacing, vid3rb browser sources, and source-edge probing');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
