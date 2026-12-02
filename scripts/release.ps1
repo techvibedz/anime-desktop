@@ -58,6 +58,8 @@ $ApiHeaders = @{ Authorization = "token $Token"; Accept = "application/vnd.githu
 if (-not $SkipBuild) {
   Write-Host "`n[1/4] Building…" -ForegroundColor Yellow
   $cmds = @(
+    "npm run provider-browser",
+    "npm run warp-proxy",
     "npm run icons",
     "npm run build:renderer",
     "npm run build:electron"

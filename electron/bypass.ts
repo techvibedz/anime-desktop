@@ -1,0 +1,245 @@
+import { isUsableWarpConfig, registerWarp, wireproxyConfig, type WarpConfig, type WarpKeyPair } from "./warp";
+
+// Automatic anime3rb bypass (mobile lib/net/bypass.ts parity), desktop flavour.
+//
+// Engaged ONLY after a confirmed ban — noteHostHardBlock fires solely when the
+// provider browser (a real browser) was refused. Users who can reach the site
+// never start it. When engaged it runs wireproxy (userspace WireGuard, no VPN
+// adapter, no admin rights, no dialog) against a Cloudflare WARP device and
+// routes just the anime3rb hosts through its local SOCKS5 port; everything
+// else keeps the normal network. Fully silent.
+//
+// Modes (persisted): "on" (default) or "off" (user disabled it in Settings).
+
+export const BYPASS_HOSTS = ["anime3rb.com", "video.vid3rb.com"] as const;
+
+export type BypassMode = "on" | "off";
+export type BypassState = "unsupported" | "idle" | "starting" | "on" | "failed";
+export type BypassFailure = "register" | "spawn" | "no-handshake" | "warp-blocked" | "error";
+
+export type ProxyProcess = { kill(): void; exited: Promise<void> };
+export type BypassDeps = {
+  /** Path of the bundled wireproxy binary, or null when it isn't shipped. */
+  binary: string | null;
+  generateKeyPair(): WarpKeyPair;
+  fetcher: typeof fetch;
+  readState(): Promise<{ mode?: string; lastBlockAt?: number } | null>;
+  writeState(state: { mode: BypassMode; lastBlockAt: number }): Promise<void>;
+  readWarp(): Promise<string | null>;
+  writeWarp(json: string): Promise<void>;
+  freePort(): Promise<number>;
+  /** Starts wireproxy with this config text; `infoPort` serves /metrics. */
+  spawnProxy(config: string, infoPort: number): ProxyProcess;
+  /** Point the anime3rb hosts at this SOCKS5 port (null = normal routing). */
+  applyRouting(socksPort: number | null): Promise<void>;
+  clearBlocks(host: string): void;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+};
+
+// A ban this recent re-arms the tunnel at the next anime3rb request; once it
+// ages out the app tries without it again — "only when blocked".
+const RECENT_BLOCK_MS = 24 * 60 * 60 * 1000;
+const HANDSHAKE_TIMEOUT_MS = 8000;
+const FAIL_COOLDOWN_MS = 10 * 60 * 1000;
+// A ban confirmed this soon after the tunnel came up means WARP is banned too.
+const REBLOCK_WINDOW_MS = 2 * 60 * 1000;
+const ENSURE_TIMEOUT_MS = 15_000;
+
+export function isBypassHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return h === "anime3rb.com" || h.endsWith(".anime3rb.com") || h === "video.vid3rb.com";
+}
+
+/** wireproxy /metrics is `wg show` UAPI text; a handshake proves WARP answers. */
+export function handshakeFromMetrics(text: string): number {
+  let latest = 0;
+  for (const m of text.matchAll(/last_handshake_time_sec=(\d+)/g)) latest = Math.max(latest, Number(m[1]));
+  return latest;
+}
+
+/** PAC routing anime3rb hosts to the tunnel, other HTTPS to the edge tunnel. */
+export function bypassPacScript(socksPort: number, edgePort: number | null): string {
+  return [
+    "function FindProxyForURL(url, host) {",
+    "  host = host.toLowerCase();",
+    `  if (host === "anime3rb.com" || dnsDomainIs(host, ".anime3rb.com") || host === "video.vid3rb.com") return "SOCKS5 127.0.0.1:${socksPort}";`,
+    '  if (isPlainHostName(host) || host === "localhost" || shExpMatch(host, "127.*")) return "DIRECT";',
+    edgePort ? `  if (url.substring(0, 6) === "https:") return "PROXY 127.0.0.1:${edgePort}";` : "",
+    '  return "DIRECT";',
+    "}",
+  ].filter(Boolean).join("\n");
+}
+
+export function createBypass(deps: BypassDeps) {
+  let loaded: Promise<void> | null = null;
+  let mode: BypassMode = "on";
+  let lastBlockAt = 0;
+  let state: BypassState = deps.binary ? "idle" : "unsupported";
+  let reason: BypassFailure | undefined;
+  let failedUntil = 0;
+  let upAt = 0;
+  let socksPort: number | null = null;
+  let proc: ProxyProcess | null = null;
+  let starting: Promise<boolean> | null = null;
+
+  const load = () => (loaded ??= (async () => {
+    try {
+      const s = await deps.readState();
+      if (s?.mode === "off") mode = "off";
+      if (typeof s?.lastBlockAt === "number" && s.lastBlockAt > 0) lastBlockAt = s.lastBlockAt;
+    } catch { /* defaults */ }
+  })());
+  const save = () => deps.writeState({ mode, lastBlockAt }).catch(() => {});
+  const recentlyBlocked = () => lastBlockAt > 0 && deps.now() - lastBlockAt < RECENT_BLOCK_MS;
+  const coolingDown = () => deps.now() < failedUntil;
+
+  async function teardown(): Promise<void> {
+    const p = proc;
+    proc = null;
+    socksPort = null;
+    try { p?.kill(); } catch {}
+    await deps.applyRouting(null).catch(() => {});
+  }
+
+  async function fail(why: BypassFailure): Promise<false> {
+    failedUntil = deps.now() + FAIL_COOLDOWN_MS;
+    state = "failed";
+    reason = why;
+    await teardown();
+    return false;
+  }
+
+  async function loadOrRegister(): Promise<WarpConfig | null> {
+    try {
+      const raw = await deps.readWarp();
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (isUsableWarpConfig(parsed)) return parsed;
+    } catch { /* re-register */ }
+    const cfg = await registerWarp(deps.generateKeyPair(), deps.fetcher);
+    if (cfg) await deps.writeWarp(JSON.stringify(cfg)).catch(() => {});
+    return cfg;
+  }
+
+  async function waitForHandshake(infoPort: number, exited: { done: boolean }): Promise<boolean> {
+    const deadline = deps.now() + HANDSHAKE_TIMEOUT_MS;
+    while (deps.now() < deadline && !exited.done) {
+      try {
+        const res = await deps.fetcher(`http://127.0.0.1:${infoPort}/metrics`, { signal: AbortSignal.timeout(1500) });
+        if (res.ok && handshakeFromMetrics(await res.text()) > 0) return true;
+      } catch { /* not listening yet */ }
+      await deps.sleep(400);
+    }
+    return false;
+  }
+
+  function start(): Promise<boolean> {
+    if (!deps.binary) return Promise.resolve(false);
+    if (state === "on") return Promise.resolve(true);
+    return (starting ??= (async () => {
+      state = "starting";
+      reason = undefined;
+      try {
+        const cfg = await loadOrRegister();
+        if (!cfg) return fail("register");
+        const port = await deps.freePort();
+        const infoPort = await deps.freePort();
+        let p: ProxyProcess;
+        try {
+          p = deps.spawnProxy(wireproxyConfig(cfg, port), infoPort);
+        } catch {
+          return fail("spawn");
+        }
+        proc = p;
+        const exited = { done: false };
+        void p.exited.then(async () => {
+          exited.done = true;
+          // Proxy died while routing to it: restore normal routing at once.
+          if (proc === p) {
+            await teardown();
+            if (state === "on") state = "idle";
+          }
+        });
+        if (!(await waitForHandshake(infoPort, exited))) return fail(exited.done ? "spawn" : "no-handshake");
+        socksPort = port;
+        await deps.applyRouting(port);
+        upAt = deps.now();
+        // Hosts the live paths gave up on are worth retrying right away.
+        for (const host of BYPASS_HOSTS) deps.clearBlocks(host);
+        state = "on";
+        return true;
+      } catch {
+        return fail("error");
+      }
+    })().finally(() => { starting = null; }));
+  }
+
+  async function stop(): Promise<void> {
+    await teardown();
+    if (state === "on" || state === "starting") state = "idle";
+  }
+
+  async function noteConfirmedBlock(host: string): Promise<void> {
+    if (!isBypassHost(host)) return;
+    await load();
+    lastBlockAt = deps.now();
+    void save();
+    if (state === "on") {
+      // Routing is by hostname, so a ban through the tunnel means WARP itself
+      // is banned: give up for a while instead of looping.
+      if (deps.now() - upAt <= REBLOCK_WINDOW_MS) await fail("warp-blocked");
+      return;
+    }
+    if (mode === "on" && state !== "starting" && !coolingDown()) void start();
+  }
+
+  /** Before an anime3rb request: re-arm the tunnel for a recently banned user. */
+  async function ensureIfRecentlyBlocked(): Promise<void> {
+    if (!deps.binary) return;
+    await load();
+    if (mode !== "on" || state === "on" || coolingDown() || !recentlyBlocked()) return;
+    await Promise.race([start(), deps.sleep(ENSURE_TIMEOUT_MS)]);
+  }
+
+  /** After a confirmed ban in a fetch: true when the tunnel is up and a retry is worth it. */
+  async function awaitForBlockedFetch(): Promise<boolean> {
+    if (!deps.binary) return false;
+    await load();
+    if (mode === "off" || state === "on" || coolingDown()) return false;
+    return start();
+  }
+
+  async function setMode(next: BypassMode): Promise<void> {
+    await load();
+    mode = next;
+    await save();
+    if (next === "off") await stop();
+    else failedUntil = 0;
+  }
+
+  return {
+    load,
+    start,
+    stop,
+    setMode,
+    getMode: async () => { await load(); return mode; },
+    noteConfirmedBlock,
+    ensureIfRecentlyBlocked,
+    awaitForBlockedFetch,
+    /** SOCKS5 port while the tunnel is up and routing this URL's host. */
+    socksPortFor(url: string): number | null {
+      if (state !== "on" || socksPort == null) return null;
+      try { return isBypassHost(new URL(url).hostname) ? socksPort : null; } catch { return null; }
+    },
+    snapshot: () => ({
+      supported: !!deps.binary,
+      mode,
+      state,
+      reason,
+      socksPort,
+      lastBlockMinAgo: lastBlockAt ? Math.round((deps.now() - lastBlockAt) / 60_000) : null,
+    }),
+  };
+}
+
+export type Bypass = ReturnType<typeof createBypass>;

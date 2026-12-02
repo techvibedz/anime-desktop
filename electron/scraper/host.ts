@@ -28,7 +28,16 @@ export type ScrapeJob = {
   // Partial results posted by the page as {pantoufaProgress} (Windows browser
   // only; not serialized to the helper).
   onProgress?: (value: unknown) => void;
+  // Proxy for the provider browser (set by the WARP bypass for anime3rb jobs).
+  proxyServer?: string;
 };
+
+// The automatic anime3rb bypass routes the provider browser through its local
+// SOCKS5 port while it is up (Electron slots follow the session's PAC instead).
+let providerProxyFor: ((url: string) => string | null) | null = null;
+export function setProviderProxyResolver(fn: (url: string) => string | null): void {
+  providerProxyFor = fn;
+}
 
 type Pending = {
   job: ScrapeJob;
@@ -381,7 +390,8 @@ async function runJob(slotIdx: number, p: Pending) {
     if (p.job.isVideoJob || /^https:\/\/(?:[^/]+\.)?(?:witanime|anime4up)\.[a-z]+\//i.test(p.job.url) ||
         /^https:\/\/(?:[^/]+\.)?(?:anime3rb|vid3rb)\.com\//i.test(p.job.url) ||
         /^https:\/\/(?:[^/]+\.)?(?:lekmanga\.site|mangalik\.net|3asq\.online|mangawy\.org)\//i.test(p.job.url)) {
-      nativeBrowser = startWindowsBrowserJob(p.job, slotIdx);
+      const proxyServer = providerProxyFor?.(p.job.url) ?? undefined;
+      nativeBrowser = startWindowsBrowserJob(proxyServer ? { ...p.job, proxyServer } : p.job, slotIdx);
       if (nativeBrowser) {
         const result = await Promise.race([nativeBrowser.promise.catch(() => null), timeoutPromise, settledPromise]);
         if (p.settled || p.cancelled || result === SETTLED) return;

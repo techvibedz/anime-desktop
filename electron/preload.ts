@@ -3,6 +3,15 @@
 
 import { contextBridge, ipcRenderer } from "electron";
 
+type BypassStatus = {
+  supported: boolean;
+  mode: "on" | "off";
+  state: string;
+  reason?: string;
+  socksPort: number | null;
+  lastBlockMinAgo: number | null;
+};
+
 export type ScrapeJob = {
   url: string;
   injectBefore?: string;
@@ -110,6 +119,9 @@ contextBridge.exposeInMainWorld("pantoufa", {
   // Free qualities of a vid3rb player, read in the provider browser (the page
   // now gates them behind Cloudflare Turnstile).
   vid3rbResolutions: (playerUrl: string) => ipcRenderer.invoke("pantoufa:vid3rb-resolutions", playerUrl) as Promise<number[]>,
+  // Automatic anime3rb bypass (WARP via the bundled wireproxy).
+  bypassStatus: () => ipcRenderer.invoke("pantoufa:bypass-status") as Promise<BypassStatus>,
+  bypassSetMode: (mode: "on" | "off") => ipcRenderer.invoke("pantoufa:bypass-set-mode", mode) as Promise<BypassStatus>,
   // anime4up: resolve hashed data-watch server ids to embed URLs (main process,
   // needs the live mirror's Origin).
   up4ResolveWatch: (opts: { episodeUrl: string; ep: string; ids: string[] }) =>

@@ -8,7 +8,10 @@ export function startWindowsBrowserJob(job: ScrapeJob, slot: number) {
   if (process.platform !== 'win32') return null;
   const executable = path.join(app.isPackaged ? process.resourcesPath : path.resolve(__dirname, '../../../build'), 'provider-browser/ProviderBrowser.exe');
   if (!fs.existsSync(executable)) return null;
-  const child = spawn(executable, [job.url, path.join(app.getPath('userData'), `browser-${slot}`)], { windowsHide: true });
+  // A proxied job gets its own profile: WebView2 refuses to reopen a profile
+  // with different browser arguments while a previous instance lingers.
+  const profile = `browser-${slot}${job.proxyServer ? '-warp' : ''}`;
+  const child = spawn(executable, [job.url, path.join(app.getPath('userData'), profile)], { windowsHide: true });
   child.stderr.resume();
   const promise = new Promise<unknown>((resolve, reject) => {
     // One JSON message per line: any number of {pantoufaProgress} lines, then

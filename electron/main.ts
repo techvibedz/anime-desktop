@@ -3,13 +3,14 @@
 // Renderer (React) talks to us via IPC: `window.pantoufa.scrape(...)` is
 // exposed in preload.ts, which forwards to the IPC handler here.
 
-import { app, BrowserWindow, ipcMain, net, Notification, powerMonitor, protocol, session, shell } from "electron";
+import { app, BrowserWindow, ipcMain, net, Notification, powerMonitor, protocol, safeStorage, session, shell } from "electron";
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createDecipheriv, randomBytes } from "node:crypto";
 import https from "node:https";
-import { isIP } from "node:net";
+import { createServer, isIP } from "node:net";
+import { spawn } from "node:child_process";
 import { networkInterfaces } from "node:os";
 import { initReadAhead, openReadAhead, readAheadStats, closeReadAhead, setReadAheadRuntime } from "./readAhead";
 
@@ -41,7 +42,7 @@ process.on("warning", (warning: { name?: string; message?: string }) => {
 });
 
 import { autoUpdater } from "electron-updater";
-import { enqueue, tryFastPathRequest, cancelBackgroundJobs, type ScrapeJob } from "./scraper/host";
+import { enqueue, tryFastPathRequest, cancelBackgroundJobs, setProviderProxyResolver, type ScrapeJob } from "./scraper/host";
 import { resetEdgeTunnel, startEdgeTunnel } from "./edgeTunnel";
 import {
   COLLECT_VID3RB_SOURCES_AFTER,
@@ -51,6 +52,8 @@ import {
   VIDEO_HOOK_INSTALL,
 } from "../shared/scrape-scripts";
 import { fetchArchiveHtml } from "./a3rbArchive";
+import { bypassPacScript, createBypass, type Bypass } from "./bypass";
+import { generateWarpKeyPair } from "./warp";
 
 const isDev = !app.isPackaged;
 const DEV_URL = "http://localhost:5173";
@@ -1980,6 +1983,8 @@ function noteHostHardBlock(url: string): void {
   if (!h) return;
   if (!isHostHardBlocked(url)) console.warn(`[cf] ${h} is firewall-blocked (browser refused too); skipping it for 10 min`);
   hardBlockedUntil.set(h, Date.now() + HARD_BLOCK_MS);
+  // A confirmed ban: the automatic WARP bypass decides whether to engage.
+  void bypass().noteConfirmedBlock(h);
 }
 function clearHostHardBlock(url: string): void {
   const h = hardBlockHost(url);
@@ -2683,7 +2688,8 @@ async function loadVid3rbSources(playerUrl: string): Promise<Vid3rbSources | nul
   if (hit) vid3rbSourceCache.delete(playerUrl);
   const running = vid3rbSourceInflight.get(playerUrl);
   if (running) return running;
-  const job = (async (): Promise<Vid3rbSources | null> => {
+  // One provider-browser load of the player page.
+  const loadOnce = async (): Promise<Vid3rbSources | null> => {
     if (isHostHardBlocked(playerUrl)) return null;
     // vid3rb rate-limits per IP: honour a recorded cooldown before loading.
     await awaitHostCooldown(playerUrl);
@@ -2709,13 +2715,119 @@ async function loadVid3rbSources(playerUrl: string): Promise<Vid3rbSources | nul
       if (/cf-hard-block/.test(r?.error || "")) noteHostHardBlock(playerUrl);
       return null;
     }
-    const got = { sources, ua: typeof r?.ua === "string" ? r.ua : undefined };
-    vid3rbSourceCache.set(playerUrl, { ...got, ts: Date.now() });
+    return { sources, ua: typeof r?.ua === "string" ? r.ua : undefined };
+  };
+  const job = (async (): Promise<Vid3rbSources | null> => {
+    // A recently banned user gets the tunnel back before the load.
+    await bypass().ensureIfRecentlyBlocked().catch(() => {});
+    let got = await loadOnce();
+    // Confirmed ban: start the WARP bypass and retry once through it.
+    if (!got && isHostHardBlocked(playerUrl) && (await bypass().awaitForBlockedFetch().catch(() => false))) {
+      got = await loadOnce();
+    }
+    if (got) vid3rbSourceCache.set(playerUrl, { ...got, ts: Date.now() });
     return got;
   })().finally(() => { vid3rbSourceInflight.delete(playerUrl); });
   vid3rbSourceInflight.set(playerUrl, job);
   return job;
 }
+
+// ── Automatic anime3rb bypass (electron/bypass.ts) ──────────────────────────
+// Session routing: HTTPS normally rides the edge tunnel (edgeTunnel.ts); while
+// the bypass is up a PAC script sends just the anime3rb hosts to wireproxy's
+// SOCKS5 port. Chromium-based requests (net.fetch, session fetch, the scraper
+// windows, the video proxy) all follow it; the provider browser gets the same
+// proxy per job (see setProviderProxyResolver).
+let edgeTunnelPort: number | null = null;
+
+async function applyProxyRouting(socksPort: number | null): Promise<void> {
+  if (socksPort != null) {
+    const pac = bypassPacScript(socksPort, edgeTunnelPort);
+    await session.defaultSession.setProxy({ pacScript: `data:application/x-ns-proxy-autoconfig;base64,${Buffer.from(pac).toString("base64")}` });
+  } else if (edgeTunnelPort != null) {
+    await session.defaultSession.setProxy({ proxyRules: `https=127.0.0.1:${edgeTunnelPort}`, proxyBypassRules: "<local>" });
+  } else {
+    await session.defaultSession.setProxy({ mode: "direct" });
+  }
+  // Pooled sockets were opened under the old rules.
+  await session.defaultSession.closeAllConnections().catch(() => {});
+}
+
+function wireproxyBinary(): string | null {
+  const name = process.platform === "win32" ? "wireproxy.exe" : "wireproxy";
+  const dir = app.isPackaged ? path.join(process.resourcesPath, "warp-proxy") : path.resolve(__dirname, "../../build/warp-proxy");
+  const file = path.join(dir, name);
+  return fs.existsSync(file) ? file : null;
+}
+
+function freeLocalPort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as { port: number }).port;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+let bypassInstance: Bypass | null = null;
+function bypass(): Bypass {
+  if (bypassInstance) return bypassInstance;
+  const dir = path.join(app.getPath("userData"), "warp");
+  const stateFile = path.join(dir, "bypass-state.json");
+  const warpFile = path.join(dir, safeStorage.isEncryptionAvailable() ? "warp.bin" : "warp.json");
+  const ensureDir = () => fs.promises.mkdir(dir, { recursive: true });
+  bypassInstance = createBypass({
+    binary: wireproxyBinary(),
+    generateKeyPair: generateWarpKeyPair,
+    fetcher: (...args) => fetch(...args),
+    readState: async () => {
+      try { return JSON.parse(await fs.promises.readFile(stateFile, "utf8")); } catch { return null; }
+    },
+    writeState: async (s) => { await ensureDir(); await fs.promises.writeFile(stateFile, JSON.stringify(s)); },
+    readWarp: async () => {
+      try {
+        const raw = await fs.promises.readFile(warpFile);
+        return warpFile.endsWith(".bin") ? safeStorage.decryptString(raw) : raw.toString("utf8");
+      } catch { return null; }
+    },
+    writeWarp: async (json) => {
+      await ensureDir();
+      await fs.promises.writeFile(warpFile, warpFile.endsWith(".bin") ? safeStorage.encryptString(json) : json, { mode: 0o600 });
+    },
+    freePort: freeLocalPort,
+    spawnProxy: (config, infoPort) => {
+      fs.mkdirSync(dir, { recursive: true });
+      const conf = path.join(dir, "wireproxy.conf");
+      fs.writeFileSync(conf, config, { mode: 0o600 });
+      const child = spawn(wireproxyBinary()!, ["-s", "-c", conf, "-i", `127.0.0.1:${infoPort}`], { windowsHide: true, stdio: "ignore" });
+      const exited = new Promise<void>((resolve) => { child.once("exit", () => resolve()); child.once("error", () => resolve()); });
+      return { kill: () => { try { child.kill(); } catch {} }, exited };
+    },
+    applyRouting: async (port) => {
+      await applyProxyRouting(port);
+      console.info(port == null ? "[bypass] routing restored" : `[bypass] anime3rb routed through WARP (socks5 127.0.0.1:${port})`);
+    },
+    clearBlocks: (host) => clearHostHardBlock(`https://${host}/`),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  });
+  return bypassInstance;
+}
+
+// The provider browser (a separate WebView2 process) can't see the session's
+// PAC, so anime3rb jobs get the tunnel as an explicit proxy while it is up.
+setProviderProxyResolver((url) => {
+  const port = bypassInstance?.socksPortFor(url);
+  return port ? `socks5://127.0.0.1:${port}` : null;
+});
+
+// wireproxy is a child process; Windows doesn't reap it with the app. Both
+// hooks: dev's window-all-closed calls app.exit(), which skips will-quit (the
+// kill inside stop() is synchronous).
+app.on("will-quit", () => { void bypassInstance?.stop(); });
+app.on("window-all-closed", () => { void bypassInstance?.stop(); });
 
 // ── anime3rb pages: browser retry + Wayback (mobile fetchAnime3rbHtml parity) ──
 // When the HTTP paths got Cloudflare's firewall page, the provider browser
@@ -2739,25 +2851,43 @@ async function renderA3rbInBrowser(url: string): Promise<{ html?: string | null;
   }
 }
 
-async function anime3rbFallback(url: string): Promise<string | null> {
-  if (!isAnime3rbComUrl(url)) return null;
+// Browser verdict after the HTTP paths saw the firewall page: the page's HTML
+// when a real browser gets through, otherwise null (and a refusal marks the
+// host hard-blocked, which is what engages the bypass).
+async function a3rbBrowserRetry(url: string): Promise<string | null> {
   // A burst of requests waits for the first browser verdict instead of
   // spawning a browser each.
   if (a3rbBrowserVerdict) await a3rbBrowserVerdict;
-  if (!isHostHardBlocked(url) && firewallSeenRecently(url)) {
-    let release: () => void = () => {};
-    const verdict = !a3rbBrowserVerdict;
-    if (verdict) a3rbBrowserVerdict = new Promise<void>((r) => { release = r; });
-    try {
-      const r = await renderA3rbInBrowser(url);
-      if (r?.html && A3RB_PAGE_RE.test(r.html) && !looksLikeCfHardBlock(r.html)) {
-        clearHostHardBlock(url);
-        return r.html;
-      }
-      if (r?.blocked) noteHostHardBlock(url);
-    } finally {
-      if (verdict) { a3rbBrowserVerdict = null; release(); }
+  if (isHostHardBlocked(url) || !firewallSeenRecently(url)) return null;
+  let release: () => void = () => {};
+  const verdict = !a3rbBrowserVerdict;
+  if (verdict) a3rbBrowserVerdict = new Promise<void>((r) => { release = r; });
+  try {
+    const r = await renderA3rbInBrowser(url);
+    if (r?.html && A3RB_PAGE_RE.test(r.html) && !looksLikeCfHardBlock(r.html)) {
+      clearHostHardBlock(url);
+      return r.html;
     }
+    if (r?.blocked) noteHostHardBlock(url);
+    return null;
+  } finally {
+    if (verdict) { a3rbBrowserVerdict = null; release(); }
+  }
+}
+
+// Ladder after the live HTTP paths failed: browser retry → (confirmed ban)
+// WARP bypass, retrying live then the browser through it → Wayback.
+async function anime3rbFallback(url: string, retryLive: () => Promise<string | null>): Promise<string | null> {
+  if (!isAnime3rbComUrl(url)) return null;
+  const first = await a3rbBrowserRetry(url);
+  if (first) return first;
+  if (isHostHardBlocked(url) && (await bypass().awaitForBlockedFetch())) {
+    const live = await retryLive();
+    if (live) return live;
+    // Firewall page through the tunnel too: let the browser (also tunnelled)
+    // decide — a refusal now means WARP is banned and the bypass stands down.
+    const viaBrowser = await a3rbBrowserRetry(url);
+    if (viaBrowser) return viaBrowser;
   }
   if (!isHostHardBlocked(url)) return null;
   return fetchArchiveHtml(url, (h) => A3RB_PAGE_RE.test(h) && !looksLikeCfHardBlock(h) && !/Just a moment/i.test(h));
@@ -3493,7 +3623,12 @@ app.whenReady().then(() => {
   // can't stall a request (see electron/edgeTunnel.ts). Plain http and local
   // traffic stay direct; if the tunnel fails to start nothing changes.
   void startEdgeTunnel()
-    .then((port) => session.defaultSession.setProxy({ proxyRules: `https=127.0.0.1:${port}`, proxyBypassRules: "<local>" }))
+    .then((port) => {
+      edgeTunnelPort = port;
+      // Keep the bypass's PAC if it came up first; it embeds the edge port.
+      const socks = bypass().snapshot().socksPort;
+      return applyProxyRouting(socks);
+    })
     .catch((e) => console.warn("[net] edge tunnel failed to start:", e));
 
   // Watch for connection switches (Wi-Fi → hotspot, unplug, wake from sleep)
@@ -4943,6 +5078,12 @@ app.whenReady().then(() => {
   ipcMain.handle("pantoufa:host-hard-blocked", (_evt, url: string): boolean => isHostHardBlocked(url));
   // Free qualities of a vid3rb player (e.g. [1080, 720, 480]); also warms the
   // source cache extractVid3rb reuses at play time.
+  // Settings: the automatic anime3rb bypass (on by default; "off" disables it).
+  ipcMain.handle("pantoufa:bypass-status", async () => { await bypass().load(); return bypass().snapshot(); });
+  ipcMain.handle("pantoufa:bypass-set-mode", async (_evt, mode: unknown) => {
+    if (mode === "on" || mode === "off") await bypass().setMode(mode);
+    return bypass().snapshot();
+  });
   ipcMain.handle("pantoufa:vid3rb-resolutions", async (_evt, playerUrl: string): Promise<number[]> => {
     try {
       if (!/(^|\.)vid3rb\.com$/i.test(new URL(playerUrl).hostname)) return [];
@@ -4957,7 +5098,11 @@ app.whenReady().then(() => {
     const isUp4 = (() => { try { return isUp4Host(new URL(requested).hostname); } catch { return false; } })();
     // anime3rb: browser retry when the HTTP paths saw the firewall page, then
     // Wayback once the host is confirmed blocked (no-op for other hosts).
-    if (!isUp4) return (await fetchHtmlOnce(opts)) ?? (await anime3rbFallback(opts.url));
+    if (!isUp4) {
+      // A recently banned user gets the WARP tunnel back before the request.
+      if (isAnime3rbComUrl(opts.url)) await bypass().ensureIfRecentlyBlocked().catch(() => {});
+      return (await fetchHtmlOnce(opts)) ?? (await anime3rbFallback(opts.url, () => fetchHtmlOnce(opts)));
+    }
     const target = up4FetchUrl(requested);
     let html = await fetchHtmlOnce({ ...opts, url: target });
     // The remembered mirror rotated away — retry via the canonical host, whose
@@ -5060,15 +5205,21 @@ app.whenReady().then(() => {
       ...(opts.referer ? { Referer: opts.referer } : {}),
     };
     await awaitHostCooldown(opts.url);
+    // While the WARP bypass routes this host, only Chromium's stack (which
+    // follows the session's PAC routing) may carry it: the edge path and the
+    // Node/system-DNS fallbacks would go around the tunnel.
+    const tunneled = bypass().socksPortFor(opts.url) != null;
     // The normal resolver can blackhole both source sites. Use the reachable
     // edge first so title/episode lookups avoid the 8–12 second timeout.
-    const viaEdge = await fetchSourceViaWorkingEdge(opts.url, sourceHeaders, PER_ATTEMPT_TIMEOUT_MS);
-    if (viaEdge) return viaEdge;
-    if (isHostHardBlocked(opts.url) || firewallSeenRecently(opts.url)) return null;
+    if (!tunneled) {
+      const viaEdge = await fetchSourceViaWorkingEdge(opts.url, sourceHeaders, PER_ATTEMPT_TIMEOUT_MS);
+      if (viaEdge) return viaEdge;
+      if (isHostHardBlocked(opts.url) || firewallSeenRecently(opts.url)) return null;
+    }
     // JSON endpoints (witanime's /new-episodes pager) 404 through Chromium's
     // net stack — it rewrites the request headers the route keys on — so ask
     // the plain Node client first and keep net.fetch as the DNS-block fallback.
-    if (opts.accept) {
+    if (opts.accept && !tunneled) {
       const viaNode = await fetchViaSystemDns(opts.url, sourceHeaders, PER_ATTEMPT_TIMEOUT_MS);
       if (viaNode) return viaNode;
     }
@@ -5118,7 +5269,7 @@ app.whenReady().then(() => {
       // The DoH resolver can hand back unreachable parked IPs for
       // Cloudflare-hosted sources (see fetchViaSystemDns) — before burning a
       // retry on Chromium, try the same GET through the OS resolver.
-      const viaNode = await fetchViaSystemDns(opts.url, sourceHeaders, PER_ATTEMPT_TIMEOUT_MS);
+      const viaNode = tunneled ? null : await fetchViaSystemDns(opts.url, sourceHeaders, PER_ATTEMPT_TIMEOUT_MS);
       if (viaNode) return viaNode;
       if (attempt === ATTEMPTS) return null;
       // Growing backoff between attempts (0.6s, 1.2s, or the server's own

@@ -59,12 +59,26 @@ function run(source, context) {
       } } },
       enqueue: async (job) => { ctx.jobs.push(job); return opts.reply ? opts.reply(ctx) : browserReply; },
       HOOK_VID3RB_SOURCES_BEFORE: 'HOOK', COLLECT_VID3RB_SOURCES_AFTER: () => 'COLLECT', EXTRACT_A3RB_RENDERED: () => 'RENDER',
-      isHostHardBlocked: () => false, noteHostHardBlock: (url) => ctx.hardBlocked.push(url),
+      isHostHardBlocked: () => ctx.hardBlocked.length > 0 && !ctx.bypassUp, noteHostHardBlock: (url) => ctx.hardBlocked.push(url),
       firewallSeenRecently: () => false, clearHostHardBlock: () => {}, looksLikeCfHardBlock: () => false, fetchArchiveHtml: async () => null,
       // Throttle helpers live outside the slice (behavior: check-host-throttle.cjs).
       awaitHostCooldown: async () => {}, retryAfterMs: () => 0, hostFrom: (u) => new URL(u).hostname,
       noteHostThrottle: (host) => ctx.throttled.push(host),
       PLAYBACK_UA: 'test', AbortSignal, setTimeout, console, URL, Map, Promise, Date,
+      // The slice also carries the WARP bypass wiring (behavior: check-warp-bypass.cjs).
+      bypassStarts: 0, bypassUp: false,
+      createBypass: () => ({
+        ensureIfRecentlyBlocked: async () => {},
+        awaitForBlockedFetch: async () => { ctx.bypassStarts++; ctx.bypassUp = !!opts.bypassWorks; return !!opts.bypassWorks; },
+        socksPortFor: () => null,
+        noteConfirmedBlock: async () => {},
+        stop: async () => {},
+      }),
+      generateWarpKeyPair: () => ({}), bypassPacScript: () => '', setProviderProxyResolver: () => {},
+      app: { on: () => {}, getPath: () => '/tmp', isPackaged: false },
+      safeStorage: { isEncryptionAvailable: () => false },
+      path: require('node:path'), fs: { existsSync: () => false, promises: {}, mkdirSync: () => {} },
+      __dirname: '/app/dist-electron/electron', process,
     };
     run(`${fn}\nglobalThis.extractVid3rb = extractVid3rb;`, ctx);
     return ctx;
@@ -98,6 +112,21 @@ function run(source, context) {
   const banned = makePlayerContext({ reply: () => ({ error: 'source firewall block (cf-hard-block)' }) });
   assert.equal(await banned.extractVid3rb('https://video.vid3rb.com/player/b'), null);
   assert.deepEqual(banned.hardBlocked.slice(0, 1), ['https://video.vid3rb.com/player/b']);
+
+  // Confirmed ban on the player: the WARP bypass starts and the load is
+  // retried once through it.
+  const viaWarp = makePlayerContext({
+    bypassWorks: true,
+    reply: (ctx) => (ctx.jobs.length === 1 ? { error: 'source firewall block (cf-hard-block)' } : browserReply),
+  });
+  const warpResult = await viaWarp.extractVid3rb('https://video.vid3rb.com/player/w#vid3rb=720');
+  assert.equal(viaWarp.bypassStarts, 1, 'confirmed ban engages the bypass');
+  assert.equal(viaWarp.jobs.length, 2, 'player reloaded through the tunnel');
+  assert.equal(warpResult.url, 'https://video.vid3rb.com/720.mp4');
+  // Bypass unavailable (e.g. WARP down): no endless retries.
+  const noWarp = makePlayerContext({ reply: () => ({ error: 'source firewall block (cf-hard-block)' }) });
+  assert.equal(await noWarp.extractVid3rb('https://video.vid3rb.com/player/n'), null);
+  assert.ok(noWarp.jobs.length <= 2, 'at most one extra attempt');
 
   // The page's /sources call throttled (429): cooldown recorded for the host.
   const throttled = makePlayerContext({ reply: () => ({ error: 'vid3rb turnstile rejected (429)', status: 429, retryAfter: '5' }) });

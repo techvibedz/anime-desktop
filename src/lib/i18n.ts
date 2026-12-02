@@ -748,6 +748,8 @@ export const ar = {
   settingsShowReactionsDesc: "عرض تفاعلات الآخرين وخريطة أقوى اللحظات أثناء المشاهدة",
   settingsRecapOffers: "ملخص ما سبق",
   settingsRecapOffersDesc: "اقتراح ملخص ذكي لما حدث عند العودة لأنمي بعد انقطاع",
+  settingsBypass: "تجاوز حجب anime3rb تلقائيًا",
+  settingsBypassDesc: "يعمل تلقائيًا فقط عندما تكون شبكتك محجوبة — عبر Cloudflare WARP لاتصالات anime3rb وحدها، دون أي خطوة منك.",
   // Filler / canon
   fillerBadge: "فلر",
   mixedBadge: "مختلط",

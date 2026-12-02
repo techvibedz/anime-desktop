@@ -35,7 +35,7 @@ import { storage } from "../lib/storage";
 
 type IconName =
   | "bell" | "globe" | "heart" | "send" | "playNext" | "skipIntro"
-  | "download" | "sparkles" | "trash" | "clock" | "cloudDown" | "filter" | "smile" | "recap";
+  | "download" | "sparkles" | "trash" | "clock" | "cloudDown" | "filter" | "smile" | "recap" | "shield";
 
 const ICONS: Record<IconName, string> = {
   bell: "M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9|M13.7 21a2 2 0 0 1-3.4 0",
@@ -52,6 +52,7 @@ const ICONS: Record<IconName, string> = {
   filter: "M3 5h18l-7 8v6l-4 2v-8L3 5Z",
   smile: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z|M8 14s1.5 2 4 2 4-2 4-2|M9 9h.01|M15 9h.01",
   recap: "M4 19.5A2.5 2.5 0 0 1 6.5 17H20|M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z|M9 7h7|M9 11h5",
+  shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z|m9 12 2 2 4-4",
 };
 
 function Icon({ name }: { name: IconName }) {
@@ -179,6 +180,10 @@ export function SettingsPage() {
   const [skipFiller, setSkipFillerState] = useState(false);
   const [showReactions, setShowReactionsState] = useState(true);
   const [recapOffers, setRecapOffersState] = useState(true);
+  // Automatic anime3rb bypass (main process); the row shows only when the
+  // build ships its WireGuard helper.
+  const [bypassSupported, setBypassSupported] = useState(false);
+  const [bypassOn, setBypassOn] = useState(true);
   const [testing, setTesting] = useState(false);
   const [testState, setTestState] = useState<TestState>("idle");
   const [checking, setChecking] = useState(false);
@@ -203,6 +208,10 @@ export function SettingsPage() {
       if (!alive) return;
       setNotifs(n); setAutoplay(a); setAutoSkip(s); setScope(sc); setPrefetch(p); setDailyAnime(d);
       setSkipFillerState(f); setShowReactionsState(r); setRecapOffersState(rc);
+      const bypass = await window.pantoufa.bypassStatus?.().catch(() => null);
+      if (!alive || !bypass) return;
+      setBypassSupported(bypass.supported);
+      setBypassOn(bypass.mode === "on");
     })();
     return () => { alive = false; };
   }, []);
@@ -245,6 +254,11 @@ export function SettingsPage() {
   const toggleRecapOffers = useCallback((value: boolean) => {
     setRecapOffersState(value);
     void setRecapOffers(value);
+  }, []);
+
+  const toggleBypass = useCallback((value: boolean) => {
+    setBypassOn(value);
+    void window.pantoufa.bypassSetMode?.(value ? "on" : "off");
   }, []);
 
   const toggleDailyAnime = useCallback((value: boolean) => {
@@ -337,6 +351,9 @@ export function SettingsPage() {
         <ToggleRow icon="filter" title={t.settingsSkipFiller} desc={t.settingsSkipFillerDesc} checked={skipFiller} onChange={toggleSkipFiller} />
         <ToggleRow icon="smile" title={t.settingsShowReactions} desc={t.settingsShowReactionsDesc} checked={showReactions} onChange={toggleShowReactions} />
         <ToggleRow icon="recap" title={t.settingsRecapOffers} desc={t.settingsRecapOffersDesc} checked={recapOffers} onChange={toggleRecapOffers} />
+        {bypassSupported && (
+          <ToggleRow icon="shield" title={t.settingsBypass} desc={t.settingsBypassDesc} checked={bypassOn} onChange={toggleBypass} />
+        )}
         {notifs && (
           <ToggleRow icon="sparkles" title={t.settingsDailyAnime} desc={t.settingsDailyAnimeDesc} checked={dailyAnime} onChange={toggleDailyAnime} />
         )}

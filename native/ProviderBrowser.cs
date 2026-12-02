@@ -42,7 +42,13 @@ class ProviderBrowser {
     timer.Tick += (s, e) => { if (DateTime.UtcNow > deadline) form.Close(); };
     form.Shown += async (s, e) => {
       try {
-        var environment = await CoreWebView2Environment.CreateAsync(null, args[1]);
+        // The app's WARP bypass routes anime3rb jobs through its local SOCKS5
+        // port; only a loopback socks5 proxy is accepted.
+        CoreWebView2EnvironmentOptions options = null;
+        var proxy = job.ContainsKey("proxyServer") ? job["proxyServer"] as string : null;
+        if (proxy != null && Regex.IsMatch(proxy, @"^socks5://127\.0\.0\.1:\d{1,5}$"))
+          options = new CoreWebView2EnvironmentOptions("--proxy-server=" + proxy);
+        var environment = await CoreWebView2Environment.CreateAsync(null, args[1], options);
         await browser.EnsureCoreWebView2Async(environment);
         var core = browser.CoreWebView2;
         core.IsMuted = true;
