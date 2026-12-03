@@ -270,7 +270,7 @@ export function Layout() {
   return (
     <div className="min-h-screen bg-bg text-text">
       <LiquidGlassDefs />
-      <aside className={`lg ${manga ? "lg-paper" : "lg-dark"} fixed inset-y-3 start-3 z-sticky flex ${sidebarW} flex-col rounded-[24px] transition-[width] duration-200`}>
+      <aside className={`lg ${manga ? "lg-paper" : "lg-dark"} fixed bottom-3 top-[calc(var(--tb)+12px)] start-3 z-sticky flex ${sidebarW} flex-col rounded-[24px] transition-[width] duration-200`}>
         <div className={`flex h-16 shrink-0 items-center ${collapsed ? "justify-center" : "justify-between px-4"}`}>
           {!collapsed && (
             <Link to="/" className="flex items-center gap-2.5">
@@ -305,7 +305,7 @@ export function Layout() {
           // `lg-bar-glass` (scrolled) switches off the redundant inner glass of
           // the `lg-in-bar` controls; see the note in global.css.
           <header
-            className={`sticky top-0 z-sticky -mb-16 flex h-16 items-center gap-3 px-8 transition-colors duration-200 ${
+            className={`sticky top-[var(--tb)] z-sticky -mb-16 flex h-16 items-center gap-3 px-8 transition-colors duration-200 ${
               scrolled ? "lg lg-dark lg-bar-glass !rounded-none !border-x-0 !border-t-0" : "bg-gradient-to-b from-bg/80 to-transparent"
             }`}
           >

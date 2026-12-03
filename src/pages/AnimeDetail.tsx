@@ -721,7 +721,7 @@ export function AnimeDetailPage() {
 
       <section className="space-y-4">
         {/* Editorial underline tabs — الحلقات / ذات صلة / قد يعجبك / تفاصيل */}
-        <div className="sticky top-16 z-rail -mx-8 flex items-center gap-1.5 border-b border-white/[0.06] bg-bg/90 px-8 py-3 backdrop-blur-xl">
+        <div className="sticky top-[calc(var(--tb)+4rem)] z-rail -mx-8 flex items-center gap-1.5 border-b border-white/[0.06] bg-bg/90 px-8 py-3 backdrop-blur-xl">
           {tabs.map((tab) => {
             const active = activeTab === tab.key;
             return (

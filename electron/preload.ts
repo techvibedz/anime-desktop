@@ -84,6 +84,17 @@ contextBridge.exposeInMainWorld("pantoufa", {
     ipcRenderer.on("pantoufa:fullscreen-changed", listener);
     return () => ipcRenderer.removeListener("pantoufa:fullscreen-changed", listener);
   },
+  // Frameless window controls for the custom title bar.
+  windowMinimize: () => ipcRenderer.invoke("pantoufa:window-minimize"),
+  windowToggleMaximize: () => ipcRenderer.invoke("pantoufa:window-toggle-maximize"),
+  windowClose: () => ipcRenderer.invoke("pantoufa:window-close"),
+  getWindowState: () =>
+    ipcRenderer.invoke("pantoufa:window-state") as Promise<{ maximized: boolean; fullscreen: boolean; focused: boolean; platform: string }>,
+  onWindowState: (handler: (s: { maximized: boolean; fullscreen: boolean; focused: boolean }) => void) => {
+    const listener = (_evt: unknown, s: { maximized: boolean; fullscreen: boolean; focused: boolean }) => handler(s);
+    ipcRenderer.on("pantoufa:window-state", listener);
+    return () => ipcRenderer.removeListener("pantoufa:window-state", listener);
+  },
   setActiveIframe: (url: string | null) =>
     ipcRenderer.invoke("pantoufa:set-active-iframe", url),
   directExtract: (provider: string, iframeUrl: string, opts?: { background?: boolean }) =>

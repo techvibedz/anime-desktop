@@ -287,6 +287,12 @@ function createMainWindow() {
     autoHideMenuBar: true,
     title: "بانتوفة",
     icon: iconPath,
+    // Frameless: the renderer draws its own title bar (src/components/TitleBar.tsx)
+    // with minimize/maximize/close wired over pantoufa:window-* IPC. thickFrame
+    // keeps the native resize borders, drop shadow, Win11 rounded corners and
+    // Aero Snap (drag to edge / Win+arrows).
+    frame: false,
+    thickFrame: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -444,6 +450,33 @@ function createMainWindow() {
   // HTML5 fullscreen requests from cross-origin iframes to the parent
   // document's fullscreenElement, so we use IPC to tell the renderer to
   // make the iframe container a fixed fullscreen overlay.
+  // Custom title bar state: maximized (swap the max/restore glyph), fullscreen
+  // (hide the bar entirely so video owns the screen), focused (dim when inactive).
+  // isFullScreen() lags the enter/leave events on Windows, so those events pass
+  // the state they imply; every change also re-checks once things settle.
+  let settleTimer: NodeJS.Timeout | null = null;
+  const sendWindowState = (fullscreenOverride?: boolean) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send("pantoufa:window-state", {
+      maximized: mainWindow.isMaximized(),
+      fullscreen: fullscreenOverride ?? mainWindow.isFullScreen(),
+      focused: mainWindow.isFocused(),
+    });
+    if (fullscreenOverride === undefined) return;
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => sendWindowState(), 700);
+  };
+  mainWindow.on("enter-full-screen", () => sendWindowState(true));
+  mainWindow.on("leave-full-screen", () => sendWindowState(false));
+  for (const ev of ["maximize", "unmaximize", "focus", "blur", "restore"] as const) {
+    mainWindow.on(ev as "maximize", () => sendWindowState());
+  }
+  mainWindow.on("resize", () => {
+    if (settleTimer) clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => sendWindowState(), 250);
+  });
+  mainWindow.webContents.on("did-finish-load", () => sendWindowState());
+
   mainWindow.webContents.on("enter-html-full-screen", () => {
     mainWindow?.setFullScreen(true);
     mainWindow?.webContents.send("pantoufa:fullscreen-changed", true);
@@ -4328,6 +4361,30 @@ app.whenReady().then(() => {
   // user doesn't hear ad audio during the brief URL-capture window. The
   // iframe still plays (capturing requires audio context) — we just
   // silence the speaker for the few seconds it takes to extract.
+  // Custom title bar controls (frameless main window).
+  ipcMain.handle("pantoufa:window-minimize", (evt) => {
+    BrowserWindow.fromWebContents(evt.sender)?.minimize();
+  });
+  ipcMain.handle("pantoufa:window-toggle-maximize", (evt) => {
+    const w = BrowserWindow.fromWebContents(evt.sender);
+    if (!w) return;
+    if (w.isFullScreen()) w.setFullScreen(false);
+    else if (w.isMaximized()) w.unmaximize();
+    else w.maximize();
+  });
+  ipcMain.handle("pantoufa:window-close", (evt) => {
+    BrowserWindow.fromWebContents(evt.sender)?.close();
+  });
+  ipcMain.handle("pantoufa:window-state", (evt) => {
+    const w = BrowserWindow.fromWebContents(evt.sender);
+    return {
+      maximized: !!w?.isMaximized(),
+      fullscreen: !!w?.isFullScreen(),
+      focused: !!w?.isFocused(),
+      platform: process.platform,
+    };
+  });
+
   ipcMain.handle("pantoufa:set-muted", async (_evt, muted: boolean) => {
     try {
       mainWindow?.webContents.setAudioMuted(!!muted);

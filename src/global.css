@@ -3,6 +3,19 @@
 @tailwind utilities;
 
 html, body, #root { height: 100%; margin: 0; }
+
+/* Custom title bar (frameless window, components/TitleBar.tsx). --tb is its
+   height: 0 outside Electron and in fullscreen, so video owns the screen. */
+:root { --tb: 0px; }
+html.has-titlebar { --tb: 36px; }
+html.has-titlebar.is-fullscreen { --tb: 0px; }
+body { padding-top: var(--tb); box-sizing: border-box; }
+/* Viewport-height boxes and full-screen overlays start below the bar. */
+.min-h-screen { min-height: calc(100vh - var(--tb)); }
+.h-screen { height: calc(100vh - var(--tb)); }
+.fixed.inset-0 { top: var(--tb); }
+/* Page scrollbar track begins under the bar instead of behind it. */
+html::-webkit-scrollbar-track { margin-top: var(--tb); }
 body {
   font-family: "Cairo Variable", system-ui, sans-serif;
   background: #08090C;

@@ -4121,11 +4121,11 @@ export function WatchPage() {
       {/* Episode list sidebar — all episodes, selectable. Highlights the one
           currently playing and scrolls/jumps the player on click. */}
       {siblings.length > 0 && (
-        <aside className="w-full shrink-0 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:w-72">
+        <aside className="w-full shrink-0 lg:sticky lg:top-[calc(var(--tb)+5rem)] lg:max-h-[calc(100vh-6rem-var(--tb))] lg:w-72">
           <h2 className="mb-2 font-display text-sm font-bold uppercase tracking-wider text-text-secondary">
             {t.allEpisodes} ({siblings.length})
           </h2>
-          <div className="grid grid-cols-5 gap-1.5 overflow-y-auto pe-1 lg:grid-cols-4 lg:max-h-[calc(100vh-9rem)]">
+          <div className="grid grid-cols-5 gap-1.5 overflow-y-auto pe-1 lg:grid-cols-4 lg:max-h-[calc(100vh-9rem-var(--tb))]">
             {[...siblings]
               .sort((a, b) => (a.number ?? 0) - (b.number ?? 0))
               .map((ep) => {

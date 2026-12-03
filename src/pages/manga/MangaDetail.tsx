@@ -164,7 +164,7 @@ export function MangaDetailPage() {
 
         <div className="grid gap-10 lg:grid-cols-[320px_1fr]">
           {/* ── side: cover + actions ── */}
-          <aside className="lg:sticky lg:top-6 lg:self-start">
+          <aside className="lg:sticky lg:top-[calc(var(--tb)+1.5rem)] lg:self-start">
             {loading && !detail && !titleParam ? (
               <MangaSkeleton className="aspect-[2/3] w-full max-w-[320px]" />
             ) : (

@@ -1,6 +1,7 @@
 import ReactDOM from "react-dom/client";
 import { HashRouter } from "react-router-dom";
 import App from "./App";
+import { TitleBar } from "./components/TitleBar";
 import { AutoReloadErrorBoundary } from "./components/AutoReloadErrorBoundary";
 import { AuthProvider } from "./lib/auth";
 // Fonts are bundled (not Google Fonts) so an ISP DNS block can't strip the
@@ -16,6 +17,7 @@ import "./global.css";
 // removes the visible flicker on Watch.tsx.
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <HashRouter>
+    <TitleBar />
     <AutoReloadErrorBoundary>
       <AuthProvider>
         <App />

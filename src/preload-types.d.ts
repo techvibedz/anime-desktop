@@ -34,6 +34,11 @@ declare global {
       onNetworkChanged: (handler: () => void) => () => void;
       onIframeFailed: (handler: (info: { url: string }) => void) => () => void;
       onFullscreenChanged: (handler: (fullscreen: boolean) => void) => () => void;
+      windowMinimize?: () => Promise<void>;
+      windowToggleMaximize?: () => Promise<void>;
+      windowClose?: () => Promise<void>;
+      getWindowState?: () => Promise<{ maximized: boolean; fullscreen: boolean; focused: boolean; platform: string }>;
+      onWindowState?: (handler: (s: { maximized: boolean; fullscreen: boolean; focused: boolean }) => void) => () => void;
       setActiveIframe: (url: string | null) => Promise<void>;
       directExtract: (
         provider: string,

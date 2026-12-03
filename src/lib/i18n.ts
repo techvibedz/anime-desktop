@@ -3,6 +3,10 @@
 export const ar = {
   // Common
   appName: "بانتوفة",
+  windowMinimize: "تصغير",
+  windowMaximize: "تكبير",
+  windowRestore: "استعادة",
+  windowClose: "إغلاق",
   cancel: "إلغاء",
   loading: "جارٍ التحميل…",
   retry: "إعادة المحاولة",
