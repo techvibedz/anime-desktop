@@ -17,6 +17,7 @@ import {
 import { adminOpenChat } from "../../lib/adminChat";
 import { usePosterImage } from "../../lib/posters";
 import { t } from "../../lib/i18n";
+import { LogoLoader } from "../../components/LogoLoader";
 
 function fmtDuration(totalSeconds: number): string {
   if (totalSeconds <= 0) return t.usersNever;
@@ -244,7 +245,7 @@ export function AdminUserDetailPage() {
         <div>
           {!loaded ? (
             <div className="flex justify-center py-16">
-              <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+              <LogoLoader size={77} />
             </div>
           ) : days.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-white/10 p-12 text-center">
@@ -277,7 +278,7 @@ export function AdminUserDetailPage() {
         <div>
           {manga == null ? (
             <div className="flex justify-center py-16">
-              <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+              <LogoLoader size={77} />
             </div>
           ) : manga.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-white/10 p-12 text-center">
@@ -315,7 +316,7 @@ export function AdminUserDetailPage() {
         <div>
           {!historyLoaded ? (
             <div className="flex justify-center py-16">
-              <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+              <LogoLoader size={77} />
             </div>
           ) : historyError ? (
             <div className="rounded-2xl border border-dashed border-white/10 p-12 text-center">

@@ -201,3 +201,96 @@ button { font-family: inherit; }
   35% { scale: 1.06 1.22; }
   100% { scale: 1 1; }
 }
+
+/* ── Pantoufa logo loader (components/LogoLoader.tsx) ───────────────────── */
+.ll-svg .ll-orbit {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: ll-spin 1.3s linear infinite;
+}
+.ll-svg .ll-breathe {
+  transform-box: view-box;
+  transform-origin: 50px 50px;
+  animation: ll-breathe 2.4s ease-in-out infinite;
+}
+/* liquid level: rises from below the glyph, holds full, then sloshes back */
+.ll-svg .ll-rise { animation: ll-rise 2.4s cubic-bezier(.45,.05,.35,1) infinite; }
+/* the wave surface keeps drifting sideways (two periods = seamless loop) */
+.ll-svg .ll-wave { animation: ll-drift 1.15s linear infinite; }
+@keyframes ll-spin { to { transform: rotate(360deg); } }
+@keyframes ll-breathe { 0%, 100% { transform: scale(0.96); } 50% { transform: scale(1.04); } }
+@keyframes ll-rise {
+  0%   { transform: translateY(640px); }
+  46%  { transform: translateY(-70px); }
+  62%  { transform: translateY(-70px); }
+  100% { transform: translateY(640px); }
+}
+@keyframes ll-drift { from { transform: translateX(0); } to { transform: translateX(360px); } }
+@media (prefers-reduced-motion: reduce) {
+  /* rest on a full, readable mark instead of a frozen half-step */
+  .ll-svg .ll-rise { animation: none !important; transform: translateY(-70px); }
+  .ll-svg .ll-wave, .ll-svg .ll-breathe { animation: none !important; }
+}
+
+/* ── Custom player chrome (pages/Watch.tsx) ─────────────────────────────── */
+.player-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  color: rgba(255, 255, 255, 0.9);
+  transition: background-color 150ms, color 150ms, transform 150ms;
+}
+.player-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); color: #fff; transform: translateY(-1px); }
+.player-btn:active:not(:disabled) { transform: scale(0.94); }
+.player-btn-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  margin-inline-end: 4px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: #fff;
+  color: #0a0b12;
+  box-shadow: 0 0 0 4px rgba(139, 147, 255, 0.18), 0 6px 18px rgba(0, 0, 0, 0.45);
+  transition: transform 150ms, box-shadow 150ms;
+}
+.player-btn-main:hover { transform: scale(1.07); box-shadow: 0 0 0 5px rgba(139, 147, 255, 0.32), 0 0 22px rgba(94, 234, 212, 0.45); }
+.player-glass {
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(14px) saturate(1.4);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+.player-play-ring {
+  background: linear-gradient(135deg, #a5abff 0%, #8b93ff 45%, #5eead4 100%);
+  box-shadow: 0 0 0 6px rgba(139, 147, 255, 0.22), 0 0 40px rgba(94, 234, 212, 0.45), 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+.player-play-ring::after {
+  content: "";
+  position: absolute;
+  inset: -12px;
+  border-radius: 9999px;
+  border: 2px solid rgba(139, 147, 255, 0.45);
+  animation: player-ring-pulse 2.2s ease-out infinite;
+}
+@keyframes player-ring-pulse {
+  0%   { transform: scale(0.88); opacity: 0.9; }
+  100% { transform: scale(1.25); opacity: 0; }
+}
+.player-seek-flash {
+  background: radial-gradient(ellipse at center, rgba(255, 255, 255, 0.26), rgba(255, 255, 255, 0.08) 70%);
+  animation: player-seek-flash 750ms ease-out forwards;
+}
+@keyframes player-seek-flash {
+  0%   { opacity: 0; }
+  15%  { opacity: 1; }
+  70%  { opacity: 1; }
+  100% { opacity: 0; }
+}

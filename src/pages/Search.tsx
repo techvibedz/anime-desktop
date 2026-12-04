@@ -7,6 +7,7 @@ import { CompletionBadge } from "../components/CompletionBadge";
 import { Shimmer } from "../components/Shimmer";
 import { useCardLayout } from "../lib/cardLayout";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 // Debounce the live search so each keystroke doesn't fire a (networked) query.
 const DEBOUNCE_MS = 350;
@@ -454,7 +455,7 @@ export function SearchPage() {
       {mode !== "search" && hasMore && !listLoading && (
         <div ref={sentinelRef} className="flex flex-col items-center justify-center gap-3 py-8">
           {loadingMore ? (
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <LogoLoader size={77} />
           ) : (
             <button
               onClick={loadMore}

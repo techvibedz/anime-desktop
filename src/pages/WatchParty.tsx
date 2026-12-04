@@ -13,6 +13,7 @@ import {
 } from "../lib/watchParty";
 import { normalizePartyCode, partyShareText } from "../lib/partyInvite";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 function Avatars({ members, meId }: { members: PartyMember[]; meId?: string }) {
   return (
@@ -159,7 +160,7 @@ export function WatchPartyPage() {
             </>
           ) : (
             <div className="flex items-center justify-center gap-3 rounded-lg border border-white/10 bg-surface p-3.5 text-sm text-text-muted">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+              <LogoLoader size={24} />
               {t.wpHostPicking}
             </div>
           )}

@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { fetchWeeklySchedule, resolveSourceUrl, type ScheduleDay, type ScheduleItem } from "../lib/schedule";
 import { Shimmer } from "../components/Shimmer";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 const WEEKDAY_AR = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 
@@ -86,7 +87,7 @@ export function SchedulePage() {
                 {it.image ? <img src={it.image} alt="" className="h-full w-full object-cover" loading="lazy" /> : <div className="h-full w-full shimmer" />}
                 {resolving === it.id && (
                   <div className="absolute inset-0 flex items-center justify-center bg-black/60">
-                    <div className="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+                    <LogoLoader size={30} />
                   </div>
                 )}
               </div>

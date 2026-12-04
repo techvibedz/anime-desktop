@@ -580,6 +580,12 @@ export const ar = {
   // Player — aniskip / autoplay / sleep / pip
   nextEpisode: "الحلقة التالية",
   skipOutro: "تخطّي الخاتمة",
+  playerSpeed: "السرعة",
+  playerSkip85: "+85 ث",
+  playerSeekSecs: (s: number) => `${s} ثانية`,
+  playerHoldBoost: "سرعة 2× — اترك للعودة",
+  playerRemaining: "الوقت المتبقي",
+  playerEpisodeN: (n: number | string) => `الحلقة ${n}`,
   introSkipped: "تم تخطّي المقدمة",
   outroSkipped: "تم تخطّي الخاتمة",
   pip: "النافذة العائمة",

@@ -13,6 +13,7 @@ import { extractEpisodeNumber } from "../lib/episode-utils";
 import { animeTitleKey } from "../lib/history";
 import { Shimmer } from "../components/Shimmer";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 type ItemKind = "anime" | "episode";
 
@@ -274,7 +275,7 @@ export function SeeAllPage() {
       {hasMore && !loading && (
         <div ref={sentinelRef} className="flex flex-col items-center justify-center gap-3 py-8">
           {loadingMore ? (
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <LogoLoader size={77} />
           ) : (
             <button
               onClick={loadMore}

@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import { submitReport } from "../lib/reports";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 const CATEGORIES: { key: string; label: string }[] = [
   { key: "content", label: t.reportCatContent },
@@ -165,7 +166,7 @@ export function ReportPage() {
           disabled={busy}
           className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-accent text-sm font-bold text-black transition-colors hover:bg-accent-bright disabled:opacity-60"
         >
-          {busy && <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/30 border-t-transparent" />}
+          {busy && <LogoLoader size={24} tone="dark" />}
           {busy ? t.reportSending : t.reportSubmit}
         </button>
       </form>

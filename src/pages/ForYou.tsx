@@ -22,6 +22,7 @@ import {
   type TasteReason,
   type TasteView,
 } from "../lib/taste";
+import { LogoLoader } from "../components/LogoLoader";
 
 const FILTERS: { key: TasteFilter; label: string }[] = [
   { key: "all", label: t.tasteFilterAll },
@@ -159,7 +160,7 @@ export function ForYouPage() {
             className="flex h-10 items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-4 text-xs font-bold text-white transition hover:bg-white/10 disabled:opacity-50"
           >
             {(refreshing || phase)
-              ? <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-white/25 border-t-white" />
+              ? <LogoLoader size={22} tone="light" />
               : <span aria-hidden>↻</span>}
             {t.tasteRefresh}
           </button>
@@ -168,7 +169,7 @@ export function ForYouPage() {
 
       {!bundle && phase ? (
         <div className="flex flex-col items-center gap-3 py-24 text-center">
-          <span className="h-10 w-10 animate-spin rounded-full border-[3px] border-accent/25 border-t-accent" />
+          <LogoLoader size={96} />
           <p className="text-base font-bold text-white">{t.tastePhase(phase)}</p>
           <p className="text-xs text-text-muted">{t.tasteFirstRunHint}</p>
         </div>
@@ -201,7 +202,7 @@ export function ForYouPage() {
             ))}
             {phase && bundle && (
               <span className="flex items-center gap-2 px-2 text-xs text-text-muted">
-                <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent/25 border-t-accent" />
+                <LogoLoader size={22} />
                 {t.tasteUpdating}
               </span>
             )}
@@ -323,7 +324,7 @@ const RecCard = memo(function RecCard({
         <span className="absolute bottom-1.5 start-1.5 rounded-full border border-mint/45 bg-black/80 px-2 py-0.5 text-[11px] font-bold text-mint">{item.match}%</span>
         {busy && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/55">
-            <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+            <LogoLoader size={36} tone="light" />
           </div>
         )}
       </div>

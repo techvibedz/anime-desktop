@@ -8,6 +8,7 @@ import { fetchNewsPage, getCachedNewsFirstPage, resetNews, type NewsItem } from 
 import { useOnlineStatus } from "../lib/net";
 import { Shimmer } from "../components/Shimmer";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 export function NewsPage() {
   const navigate = useNavigate();
@@ -106,15 +107,15 @@ export function NewsPage() {
           disabled={refreshing}
           className="flex shrink-0 items-center gap-2 rounded-full border border-white/10 bg-surface px-4 py-2 text-xs font-semibold text-text-secondary transition hover:border-accent/50 hover:text-white disabled:opacity-60"
         >
+          {refreshing ? <LogoLoader size={22} /> : (
           <svg
             width="14" height="14" viewBox="0 0 24 24" fill="none"
             stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
-            className={refreshing ? "animate-spin" : ""}
           >
             <path d="M23 4v6h-6" />
             <path d="M1 20v-6h6" />
             <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-          </svg>
+          </svg>)}
           {t.refresh}
         </button>
       </div>
@@ -152,7 +153,7 @@ export function NewsPage() {
       {items !== null && items.length > 0 && hasMore && (
         <div ref={sentinelRef} className="flex flex-col items-center justify-center gap-3 py-6">
           {loadingMore ? (
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <LogoLoader size={77} />
           ) : (
             <button
               type="button"

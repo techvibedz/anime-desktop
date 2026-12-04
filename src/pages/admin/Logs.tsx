@@ -9,6 +9,7 @@ import { useAuth } from "../../lib/auth";
 import { isAdmin } from "../../lib/presence";
 import { fetchAdminLogs, type AdminLogRow } from "../../lib/remoteLog";
 import { t } from "../../lib/i18n";
+import { LogoLoader } from "../../components/LogoLoader";
 
 type Level = "error" | "warn" | "info";
 type Filter = Level | "all";
@@ -201,7 +202,7 @@ export function AdminLogsPage() {
 
       {!loaded ? (
         <div className="flex justify-center py-16">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <LogoLoader size={77} />
         </div>
       ) : visible.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-white/10 p-12 text-center">

@@ -26,6 +26,7 @@ import { extractEpisodeNumber } from "../lib/episode-utils";
 import { checkOnline } from "../lib/net";
 import { storage } from "../lib/storage";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 const SECTION_LABELS: Record<string, string> = {
   recently_updated: t.recentlyUpdated,
@@ -691,7 +692,7 @@ const ForYouRail = memo(function ForYouRail({ history }: { history: WatchEntry[]
               topEnd={<MalCardBadge title={item.title} />}
               overlay={busyId === item.anilistId ? (
                 <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/55">
-                  <span className="h-7 w-7 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                  <LogoLoader size={67} tone="light" />
                 </div>
               ) : null}
             />
@@ -736,6 +737,7 @@ function HomeSkeleton() {
       <div className="relative -mx-8 -mt-[92px] h-[min(76vh,760px)] min-h-[520px] overflow-hidden">
         <div className="shimmer absolute inset-0 opacity-60" />
         <div className="absolute inset-0 bg-gradient-to-t from-bg via-bg/40 to-transparent" />
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center"><LogoLoader size={96} /></div>
         <div className="absolute bottom-16 start-8 w-[min(560px,60%)] space-y-4">
           <Shimmer className="h-4 w-40 rounded-full" />
           <Shimmer className="h-12 w-full rounded-xl" />

@@ -8,6 +8,7 @@ import { useAuth } from "../../lib/auth";
 import { isAdmin } from "../../lib/presence";
 import { adminListChats, type AdminChatSummary } from "../../lib/adminChat";
 import { t } from "../../lib/i18n";
+import { LogoLoader } from "../../components/LogoLoader";
 
 function timeAgo(iso: string | null): string {
   if (!iso) return "";
@@ -89,7 +90,7 @@ export function AdminChatsPage() {
 
       {!loaded ? (
         <div className="flex justify-center py-16">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <LogoLoader size={77} />
         </div>
       ) : rows.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-white/10 p-12 text-center">

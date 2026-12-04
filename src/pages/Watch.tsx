@@ -63,6 +63,7 @@ import {
   NEXT_EPISODE_COUNTDOWN_SECONDS, nextSleepPreset, sleepMinutesLeft,
 } from "../lib/playerExtras";
 import { seasonNum, slugToTitle } from "../lib/relations";
+import { LogoLoader } from "../components/LogoLoader";
 
 type ServerWithSource = VideoServer & { source?: string };
 
@@ -326,6 +327,24 @@ export function WatchPage() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // True while something needs the chrome to stay up (paused, a menu or the
+  // reaction tray open) — the auto-hide timer and mouse-leave respect it.
+  const holdControlsRef = useRef(false);
+  // Mid-stream buffering (video `waiting` → `playing`/`canplay`) — drives the
+  // centred logo loader over the picture.
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [videoHeight, setVideoHeight] = useState(0);
+  // Double-click side seek feedback (stacks while the user keeps clicking).
+  const [seekFlash, setSeekFlash] = useState<{ side: -1 | 1; secs: number; key: number } | null>(null);
+  const seekFlashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Press-and-hold anywhere on the picture → temporary 2× speed.
+  const [holdBoost, setHoldBoost] = useState(false);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdFiredRef = useRef(false);
+  const holdPrevRateRef = useRef(1);
+  const [showRemaining, setShowRemaining] = useState(false);
+  const [seekHover, setSeekHover] = useState<{ x: number; t: number } | null>(null);
   const [skipIntroVisible, setSkipIntroVisible] = useState(false);
   const skipHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reextractUsedRef = useRef(false);
@@ -2356,6 +2375,17 @@ export function WatchPage() {
     const onProg = syncBuffered;
     const onVol = () => { setVolume(v.volume); setMuted(v.muted); };
     const onRate = () => setPlaybackRate(v.playbackRate);
+    const onWaiting = () => setIsBuffering(true);
+    const onFlowing = () => setIsBuffering(false);
+    const onMeta = () => setVideoHeight(v.videoHeight || 0);
+    setIsBuffering(false);
+    v.addEventListener("waiting", onWaiting);
+    v.addEventListener("playing", onFlowing);
+    v.addEventListener("canplay", onFlowing);
+    v.addEventListener("seeked", onFlowing);
+    v.addEventListener("emptied", onFlowing);
+    v.addEventListener("loadedmetadata", onMeta);
+    v.addEventListener("resize", onMeta);
     v.addEventListener("play", onPlay);
     v.addEventListener("pause", onPause);
     v.addEventListener("timeupdate", onTime);
@@ -2371,6 +2401,13 @@ export function WatchPage() {
       v.removeEventListener("progress", onProg);
       v.removeEventListener("volumechange", onVol);
       v.removeEventListener("ratechange", onRate);
+      v.removeEventListener("waiting", onWaiting);
+      v.removeEventListener("playing", onFlowing);
+      v.removeEventListener("canplay", onFlowing);
+      v.removeEventListener("seeked", onFlowing);
+      v.removeEventListener("emptied", onFlowing);
+      v.removeEventListener("loadedmetadata", onMeta);
+      v.removeEventListener("resize", onMeta);
     };
   }, [resolved]);
 
@@ -2462,7 +2499,10 @@ export function WatchPage() {
   // Auto-hide controls
   const scheduleHide = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
-    hideTimer.current = setTimeout(() => setControlsVisible(false), 3500);
+    hideTimer.current = setTimeout(() => {
+      if (holdControlsRef.current) return;
+      setControlsVisible(false);
+    }, 3500);
   }, []);
   // Surface the skip-intro pill and (re)start its independent auto-fade timer.
   // Called when the eligible window opens and on any mouse move / key activity.
@@ -3128,6 +3168,65 @@ export function WatchPage() {
     else el.requestFullscreen().catch(() => {});
   }, []);
 
+  // Keep the chrome up while paused or while a menu / the tray is open; once
+  // they close, restart the normal auto-hide countdown.
+  holdControlsRef.current = !isPlaying || showRateMenu || showSubtitleMenu || trayOpen;
+  useEffect(() => {
+    if (!holdControlsRef.current) scheduleHide();
+  }, [isPlaying, showRateMenu, showSubtitleMenu, trayOpen, scheduleHide]);
+
+  // Double-click the left/right third → seek ±10s with a half-moon flash
+  // that stacks (+10, +20, …) while the clicks keep coming. The centre third
+  // keeps double-click = fullscreen. Single clicks on the sides wait a beat
+  // so a double-click doesn't also toggle play.
+  const flashSeek = useCallback((side: -1 | 1) => {
+    skip(side * 10);
+    setSeekFlash((f) => ({ side, secs: f && f.side === side ? f.secs + 10 : 10, key: Date.now() }));
+    if (seekFlashTimer.current) clearTimeout(seekFlashTimer.current);
+    seekFlashTimer.current = setTimeout(() => setSeekFlash(null), 750);
+  }, [skip]);
+  const onVideoClick = useCallback((e: React.MouseEvent<HTMLVideoElement>) => {
+    if (holdFiredRef.current) { holdFiredRef.current = false; return; }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / Math.max(1, rect.width);
+    const zone: -1 | 0 | 1 = x < 1 / 3 ? -1 : x > 2 / 3 ? 1 : 0;
+    if (e.detail >= 2) {
+      if (clickTimer.current) { clearTimeout(clickTimer.current); clickTimer.current = null; }
+      if (zone === 0) { if (e.detail === 2) toggleFs(); return; }
+      if (!partyClientRef.current) flashSeek(zone);
+      return;
+    }
+    if (zone === 0) { togglePlay(); showControls(); return; }
+    if (clickTimer.current) clearTimeout(clickTimer.current);
+    clickTimer.current = setTimeout(() => { clickTimer.current = null; togglePlay(); showControls(); }, 240);
+  }, [toggleFs, flashSeek, togglePlay, showControls]);
+  const endHold = useCallback(() => {
+    if (holdTimer.current) { clearTimeout(holdTimer.current); holdTimer.current = null; }
+    if (!holdFiredRef.current) return;
+    const v = videoRef.current;
+    if (v) v.playbackRate = holdPrevRateRef.current;
+    setHoldBoost(false);
+  }, []);
+  const onVideoPointerDown = useCallback((e: React.PointerEvent<HTMLVideoElement>) => {
+    if (e.button !== 0) return;
+    holdFiredRef.current = false;
+    if (holdTimer.current) clearTimeout(holdTimer.current);
+    holdTimer.current = setTimeout(() => {
+      holdTimer.current = null;
+      const v = videoRef.current;
+      if (!v || v.paused || partyClientRef.current) return;
+      holdPrevRateRef.current = v.playbackRate;
+      v.playbackRate = 2;
+      holdFiredRef.current = true;
+      setHoldBoost(true);
+    }, 450);
+  }, []);
+  useEffect(() => () => {
+    if (clickTimer.current) clearTimeout(clickTimer.current);
+    if (holdTimer.current) clearTimeout(holdTimer.current);
+    if (seekFlashTimer.current) clearTimeout(seekFlashTimer.current);
+  }, []);
+
   // Keyboard shortcuts
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -3230,7 +3329,7 @@ export function WatchPage() {
           isPlaying && !controlsVisible ? "cursor-none" : "cursor-default"
         }`}
         onMouseMove={showControls}
-        onMouseLeave={() => { if (isPlaying) setControlsVisible(false); }}
+        onMouseLeave={() => { if (isPlaying && !holdControlsRef.current) setControlsVisible(false); }}
       >
         {status === "playing" && resolved ? (
           resolved.type === "iframe" || resolved.type === "dailymotion" ? (
@@ -3277,7 +3376,7 @@ export function WatchPage() {
               />
                {!iframeLoaded && resolved.type === "iframe" && (
                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/95 text-text-muted">
-                   <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+                   <LogoLoader size={77} />
                    <p className="text-sm">Loading embed player…</p>
                  </div>
                )}
@@ -3325,8 +3424,11 @@ export function WatchPage() {
               // we set ACAO:*. Without crossOrigin the browser uses no-CORS
               // mode and just decodes the response.
               className="h-full w-full bg-black"
-              onClick={togglePlay}
-              onDoubleClick={toggleFs}
+              onClick={onVideoClick}
+              onPointerDown={onVideoPointerDown}
+              onPointerUp={endHold}
+              onPointerLeave={endHold}
+              onPointerCancel={endHold}
               onCanPlay={() => setPartyReadyUrl(resolved.url)}
               onError={(e) => {
                 const err = (e.target as HTMLVideoElement).error;
@@ -3380,23 +3482,35 @@ export function WatchPage() {
             )}
             {/* Top title bar — fades with the controls */}
             <div
-              className={`pointer-events-none absolute inset-x-0 top-0 flex items-start gap-3 bg-gradient-to-b from-black/80 via-black/25 to-transparent px-5 pb-12 pt-4 transition-opacity duration-300 ${
-                controlsVisible || !isPlaying ? "opacity-100" : "opacity-0"
+              className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start gap-3 bg-gradient-to-b from-black/85 via-black/35 to-transparent px-6 pb-16 pt-5 transition-all duration-300 ${
+                controlsVisible || !isPlaying ? "translate-y-0 opacity-100" : "-translate-y-2 opacity-0"
               }`}
             >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-bold text-white drop-shadow-md">
-                  {meta.episodeTitle || animeTitle || ""}
+              <div dir="auto" className="min-w-0">
+                <p className="truncate font-display text-[17px] font-extrabold leading-tight text-white drop-shadow-md">
+                  {animeTitle || meta.episodeTitle || ""}
                 </p>
-                {meta.episodeTitle && animeTitle && (
-                  <p className="truncate text-xs text-white/55">{animeTitle}</p>
+                <div className="mt-1 flex min-w-0 items-center gap-2">
+                  {currentEpNumber != null && (
+                    <span className="shrink-0 text-xs font-bold text-accent">{t.playerEpisodeN(currentEpNumber)}</span>
+                  )}
+                  {meta.episodeTitle && animeTitle && !(currentEpNumber != null && /الحلقة|episode/i.test(meta.episodeTitle)) && (
+                    <span className="truncate text-xs text-white/55">{meta.episodeTitle}</span>
+                  )}
+                </div>
+              </div>
+              <div className="ms-auto flex shrink-0 items-center gap-1.5">
+                {videoHeight > 0 && (
+                  <span className="rounded-md border border-accent/40 bg-accent/15 px-2 py-0.5 text-[10px] font-extrabold tracking-wide text-accent backdrop-blur-md">
+                    {videoHeight >= 2000 ? "4K" : `${videoHeight}p`}
+                  </span>
+                )}
+                {active && (
+                  <span className="rounded-md border border-white/12 bg-white/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white/75 backdrop-blur-md">
+                    {displayName(active)}
+                  </span>
                 )}
               </div>
-              {active && (
-                <span className="ms-auto shrink-0 rounded-full border border-white/10 bg-white/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/70 backdrop-blur-sm">
-                  {displayName(active)}
-                </span>
-              )}
             </div>
 
             {/* WATCH PARTY panel — non-intrusive room overlay (members + status) */}
@@ -3460,15 +3574,71 @@ export function WatchPage() {
 
             {/* Big play overlay when paused */}
             {!isPlaying && (
-              <button
-                type="button"
+              <div
                 onClick={togglePlay}
-                className="absolute inset-0 flex items-center justify-center bg-black/40 backdrop-blur-[1px] transition"
+                className="absolute inset-0 flex items-center justify-center gap-10 bg-black/45 backdrop-blur-[2px]"
               >
-                <span className="flex h-20 w-20 items-center justify-center rounded-full bg-accent shadow-glow transition duration-200 hover:scale-105">
-                  <svg width="34" height="34" viewBox="0 0 24 24" fill="black"><path d="M8 5v14l11-7z" /></svg>
-                </span>
-              </button>
+                {!isPartyClient && (
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); skip(-10); }}
+                    title="-10s (←)"
+                    className="player-glass flex h-14 w-14 items-center justify-center rounded-full text-white transition duration-200 hover:scale-110"
+                  >
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z" /></svg>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); togglePlay(); }}
+                  title="Play (k)"
+                  className="player-play-ring relative flex h-[88px] w-[88px] items-center justify-center rounded-full transition duration-200 hover:scale-105"
+                >
+                  <svg width="38" height="38" viewBox="0 0 24 24" fill="#0A0B12" className="translate-x-[2px]"><path d="M8 5v14l11-7z" /></svg>
+                </button>
+                {!isPartyClient && (
+                  <button
+                    type="button"
+                    onClick={(e) => { e.stopPropagation(); skip(10); }}
+                    title="+10s (→)"
+                    className="player-glass flex h-14 w-14 items-center justify-center rounded-full text-white transition duration-200 hover:scale-110"
+                  >
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z" /></svg>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Mid-stream buffering — the animated logo over the picture */}
+            {isBuffering && isPlaying && (
+              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+                <div className="rounded-full bg-black/45 p-3 backdrop-blur-md">
+                  <LogoLoader size={96} />
+                </div>
+              </div>
+            )}
+
+            {/* Double-click seek flash — half-moon on the clicked side */}
+            {seekFlash && (
+              <div
+                key={seekFlash.key}
+                className={`player-seek-flash pointer-events-none absolute inset-y-0 z-10 flex w-[32%] items-center justify-center ${
+                  seekFlash.side < 0 ? "left-0 rounded-r-[50%]" : "right-0 rounded-l-[50%]"
+                }`}
+              >
+                <div className="flex flex-col items-center gap-1 text-white">
+                  <span className="text-2xl font-black tracking-tighter">{seekFlash.side < 0 ? "«««" : "»»»"}</span>
+                  <span className="text-sm font-bold tabular-nums">{t.playerSeekSecs(seekFlash.secs)}</span>
+                </div>
+              </div>
+            )}
+
+            {/* Hold-for-2× pill */}
+            {holdBoost && (
+              <div className="pointer-events-none absolute left-1/2 top-5 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-accent/40 bg-black/75 px-4 py-1.5 text-xs font-bold text-white shadow-glow backdrop-blur-md">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" className="text-accent"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z" /></svg>
+                {t.playerHoldBoost}
+              </div>
             )}
 
             {/* Skip intro — modern pill, sits just above the control bar.
@@ -3583,8 +3753,8 @@ export function WatchPage() {
 
             {/* Controls overlay */}
             <div
-              className={`absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-4 pb-3 pt-16 transition-opacity duration-300 ${
-                controlsVisible || !isPlaying ? "opacity-100" : "opacity-0 pointer-events-none"
+              className={`absolute inset-x-0 bottom-0 z-20 flex flex-col gap-1.5 bg-gradient-to-t from-black/95 via-black/55 to-transparent px-5 pb-3.5 pt-20 transition-all duration-300 ${
+                controlsVisible || !isPlaying ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-2 opacity-0"
               }`}
               onClick={(e) => e.stopPropagation()}
             >
@@ -3601,11 +3771,45 @@ export function WatchPage() {
                 </div>
               )}
               {/* Seek bar — track thickens and thumb appears on hover */}
-              <div className="group/seek relative flex items-center py-2">
-                <div className="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all duration-150 group-hover/seek:h-1.5">
-                  <div className="absolute inset-y-0 left-0 bg-white/30" style={{ width: `${duration ? (buffered / duration) * 100 : 0}%` }} />
-                  <div className="absolute inset-y-0 left-0 bg-accent shadow-glow" style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }} />
+              <div
+                className="group/seek relative flex items-center py-2"
+                onMouseMove={(e) => {
+                  if (!duration) return;
+                  const r = e.currentTarget.getBoundingClientRect();
+                  const f = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+                  setSeekHover({ x: f * 100, t: f * duration });
+                }}
+                onMouseLeave={() => setSeekHover(null)}
+              >
+                <div className="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 overflow-hidden rounded-full bg-white/15 transition-all duration-150 group-hover/seek:h-2">
+                  <div className="absolute inset-y-0 left-0 bg-white/30 transition-[width] duration-300" style={{ width: `${duration ? (buffered / duration) * 100 : 0}%` }} />
+                  {/* OP / ED segments (AniSkip) */}
+                  {duration > 0 && skipTimes?.found && ([skipTimes.op, skipTimes.ed].filter(Boolean) as { startTime: number; endTime: number }[]).map((iv, i) => (
+                    <div
+                      key={i}
+                      className="absolute inset-y-0 bg-amber-300/45"
+                      style={{ left: `${(iv.startTime / duration) * 100}%`, width: `${(Math.max(0, iv.endTime - iv.startTime) / duration) * 100}%` }}
+                    />
+                  ))}
+                  <div
+                    className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-accent to-[#5EEAD4]"
+                    style={{ width: `${duration ? (currentTime / duration) * 100 : 0}%` }}
+                  />
                 </div>
+                {/* Glowing thumb (the native range thumb is invisible) */}
+                <div
+                  className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 scale-75 rounded-full bg-white opacity-0 shadow-[0_0_0_4px_rgba(139,147,255,0.35),0_0_14px_rgba(94,234,212,0.7)] transition duration-150 group-hover/seek:scale-110 group-hover/seek:opacity-100"
+                  style={{ left: `${duration ? (Math.min(currentTime, duration) / duration) * 100 : 0}%` }}
+                />
+                {/* Hover time tooltip */}
+                {seekHover && (
+                  <div
+                    className="pointer-events-none absolute bottom-full mb-1 -translate-x-1/2 rounded-md border border-white/10 bg-black/85 px-2 py-1 text-[11px] font-bold tabular-nums text-white shadow-card backdrop-blur-md"
+                    style={{ left: `${Math.max(3, Math.min(97, seekHover.x))}%` }}
+                  >
+                    {formatTime(seekHover.t)}
+                  </div>
+                )}
                 <input
                   type="range"
                   min={0}
@@ -3614,40 +3818,32 @@ export function WatchPage() {
                   value={Math.min(currentTime, duration || 0)}
                   onChange={onSeek}
                   aria-label="Seek"
-                  className="relative h-1.5 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-accent [&::-webkit-slider-thumb]:shadow-glow [&::-webkit-slider-thumb]:opacity-0 [&::-webkit-slider-thumb]:transition-opacity group-hover/seek:[&::-webkit-slider-thumb]:opacity-100"
+                  className="relative h-3 w-full cursor-pointer appearance-none bg-transparent [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:opacity-0"
                 />
               </div>
 
               {/* Bottom row */}
               <div className="flex items-center gap-1.5 text-white">
-                <button onClick={togglePlay} title={isPlaying ? "Pause (k)" : "Play (k)"} className="rounded-lg p-2 transition hover:bg-white/15">
+                <button onClick={togglePlay} title={isPlaying ? "Pause (k)" : "Play (k)"} className="player-btn-main">
                   {isPlaying ? (
                     <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
                   ) : (
                     <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
                   )}
                 </button>
-                <button onClick={() => skip(-10)} title="-10s (←)" className="rounded-lg p-2 transition hover:bg-white/15">
+                <button onClick={() => skip(-10)} title="-10s (←)" className="player-btn">
                   <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z" /></svg>
                 </button>
-                <button onClick={() => skip(10)} title="+10s (→)" className="rounded-lg p-2 transition hover:bg-white/15">
+                <button onClick={() => skip(10)} title="+10s (→)" className="player-btn">
                   <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z" /></svg>
                 </button>
                 <button
                   onClick={() => prev && navTo(prev)}
                   disabled={!prev}
                   title="Previous episode"
-                  className="rounded-lg p-2 transition hover:bg-white/15 disabled:opacity-30 disabled:hover:bg-transparent"
+                  className="player-btn disabled:opacity-30 disabled:hover:bg-transparent"
                 >
                   <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" /></svg>
-                </button>
-                <button
-                  onClick={() => next && goNextEpisode(false)}
-                  disabled={!next}
-                  title="Next episode"
-                  className="rounded-lg p-2 transition hover:bg-white/15 disabled:opacity-30 disabled:hover:bg-transparent"
-                >
-                  <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6h2v12h-2z" /></svg>
                 </button>
 
                 {/* Volume */}
@@ -3656,7 +3852,7 @@ export function WatchPage() {
                   onMouseEnter={() => setShowVolumeBar(true)}
                   onMouseLeave={() => setShowVolumeBar(false)}
                 >
-                  <button onClick={toggleMute} title="Mute (m)" className="rounded-lg p-2 transition hover:bg-white/15">
+                  <button onClick={toggleMute} title="Mute (m)" className="player-btn">
                     {muted || volume === 0 ? (
                       <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0021 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 003.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" /></svg>
                     ) : (
@@ -3668,15 +3864,31 @@ export function WatchPage() {
                     value={muted ? 0 : volume}
                     onChange={onVolumeChange}
                     aria-label="Volume"
-                    className={`h-1 cursor-pointer appearance-none rounded-full bg-white/25 transition-all duration-200 ${
+                    style={{ background: `linear-gradient(to right, #8B93FF, #5EEAD4 ${(muted ? 0 : volume) * 100}%, rgba(255,255,255,0.2) ${(muted ? 0 : volume) * 100}%)` }}
+                    className={`h-1 cursor-pointer appearance-none rounded-full transition-all duration-200 ${
                       showVolumeBar ? "w-20 opacity-100" : "w-0 opacity-0"
                     } [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white`}
                   />
                 </div>
 
-                <span className="ms-2 text-xs font-medium tabular-nums text-white/85">
-                  {formatTime(currentTime)} <span className="text-white/40">/ {formatTime(duration)}</span>
-                </span>
+                <button
+                  onClick={() => setShowRemaining((v) => !v)}
+                  title={t.playerRemaining}
+                  className="ms-1 shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums text-white/90 transition hover:bg-white/10"
+                >
+                  {showRemaining ? `-${formatTime(Math.max(0, duration - currentTime))}` : formatTime(currentTime)}
+                  <span className="text-white/40"> / {formatTime(duration)}</span>
+                </button>
+                {!isPartyClient && duration > 120 && (
+                  <button
+                    onClick={() => { skip(85); showControls(); }}
+                    title="+85s"
+                    dir="ltr"
+                    className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/[0.07] px-2.5 py-1 text-[11px] font-bold tabular-nums text-white/90 transition hover:border-accent/60 hover:bg-accent/15 hover:text-white"
+                  >
+                    {t.playerSkip85}
+                  </button>
+                )}
 
                 <span className="flex-1" />
 
@@ -3685,7 +3897,7 @@ export function WatchPage() {
                   <button
                     onClick={() => { setTrayOpen((o) => !o); showControls(); }}
                     title={t.reactionsReact}
-                    className={`flex items-center gap-1 rounded-lg p-2 transition hover:bg-white/15 ${trayOpen ? "text-accent" : ""}`}
+                    className={`flex items-center gap-1 player-btn ${trayOpen ? "text-accent" : ""}`}
                   >
                     <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><circle cx="12" cy="12" r="9" /><path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01" /></svg>
                     {reactionTotal > 0 && showReactionsPref && <span className="text-xs font-semibold tabular-nums">{reactionTotal}</span>}
@@ -3695,7 +3907,7 @@ export function WatchPage() {
                   <button
                     onClick={jumpToHottest}
                     title={t.reactionsHottest}
-                    className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition hover:bg-white/15"
+                    className="flex items-center gap-1 player-btn !w-auto gap-1 px-2.5 text-xs font-semibold"
                   >
                     <span aria-hidden>{hottest.top ? glyphOf(hottest.top) : "🔥"}</span>
                     {t.reactionsHottest}
@@ -3706,10 +3918,10 @@ export function WatchPage() {
                     onClick={shareMoment}
                     disabled={sharingMoment}
                     title={t.momentShare}
-                    className="rounded-lg p-2 transition hover:bg-white/15 disabled:opacity-50"
+                    className="player-btn disabled:opacity-50"
                   >
                     {sharingMoment ? (
-                      <span className="block h-[19px] w-[19px] animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                      <LogoLoader size={29} tone="light" className="block" />
                     ) : (
                       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4" /></svg>
                     )}
@@ -3723,7 +3935,7 @@ export function WatchPage() {
                     <button
                       onClick={() => setShowSubtitleMenu((v) => !v)}
                       title={t.subtitleSettings}
-                      className={`rounded-lg p-2 transition hover:bg-white/15 ${showSubtitleMenu ? "text-accent" : ""}`}
+                      className={`player-btn ${showSubtitleMenu ? "text-accent" : ""}`}
                     >
                       <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 4H4a2 2 0 00-2 2v12a2 2 0 002 2h16a2 2 0 002-2V6a2 2 0 00-2-2zM4 12h4v2H4v-2zm10 6H4v-2h10v2zm6 0h-4v-2h4v2zm0-4H10v-2h10v2z" /></svg>
                     </button>
@@ -3732,7 +3944,7 @@ export function WatchPage() {
                          resolves against the element's OWN direction — it
                          anchored the panel to its left edge and pushed it past
                          the player's right edge. */
-                      <div dir="rtl" className="absolute bottom-full right-0 z-40 mb-2 w-60 rounded-lg border border-white/10 bg-bg/95 p-3 text-xs shadow-card backdrop-blur-md">
+                      <div dir="rtl" className="absolute bottom-full right-0 z-40 mb-2 w-60 rounded-xl border border-white/10 bg-black/85 p-3 text-xs shadow-card backdrop-blur-xl">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-white">{t.subtitleSettings}</span>
                           <button
@@ -3800,18 +4012,23 @@ export function WatchPage() {
                 <div className="relative">
                   <button
                     onClick={() => setShowRateMenu((v) => !v)}
-                    className="rounded-lg px-2.5 py-1.5 text-xs font-bold transition hover:bg-white/15"
+                    title={t.playerSpeed}
+                    className={`flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-bold tabular-nums transition ${
+                      showRateMenu || playbackRate !== 1 ? "border-accent/50 bg-accent/15 text-white" : "border-white/12 bg-white/[0.07] text-white/90 hover:bg-white/15"
+                    }`}
                   >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M20.38 8.57l-1.23 1.85a8 8 0 01-.22 7.58H5.07A8 8 0 0115.58 6.85l1.85-1.23A10 10 0 003.35 19a2 2 0 001.72 1h13.85a2 2 0 001.74-1 10 10 0 00-.27-10.44zm-9.79 6.84a2 2 0 002.83 0l5.66-8.49-8.49 5.66a2 2 0 000 2.83z" /></svg>
                     {playbackRate}×
                   </button>
                   {showRateMenu && (
-                    <div className="absolute bottom-full end-0 mb-2 w-20 overflow-hidden rounded-lg border border-white/10 bg-bg/95 p-1 shadow-card backdrop-blur-md">
+                    <div className="absolute bottom-full end-0 mb-2 w-24 overflow-hidden rounded-xl border border-white/10 bg-black/85 p-1 shadow-card backdrop-blur-xl">
+                      <p className="px-2 pb-1 pt-1.5 text-center text-[10px] font-bold text-white/50">{t.playerSpeed}</p>
                       {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((r) => (
                         <button
                           key={r}
                           onClick={() => setRate(r)}
-                          className={`block w-full rounded-md px-2 py-1 text-xs transition hover:bg-white/10 ${
-                            playbackRate === r ? "font-bold text-accent" : "text-white/80"
+                          className={`block w-full rounded-lg px-2 py-1.5 text-xs tabular-nums transition hover:bg-white/10 ${
+                            playbackRate === r ? "bg-accent/20 font-bold text-accent" : "text-white/80"
                           }`}
                         >
                           {r}×
@@ -3825,7 +4042,7 @@ export function WatchPage() {
                 <button
                   onClick={cycleSleepTimer}
                   title={t.sleepTimerShort(sleepEndsAt != null ? sleepMinutes : 15)}
-                  className={`flex items-center gap-1 rounded-lg p-2 transition hover:bg-white/15 ${sleepEndsAt != null ? "text-accent" : ""}`}
+                  className={`flex items-center gap-1 player-btn ${sleepEndsAt != null ? "text-accent" : ""}`}
                 >
                   <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3a9 9 0 109 9 7 7 0 01-9-9z" /></svg>
                   {sleepEndsAt != null && (
@@ -3838,7 +4055,7 @@ export function WatchPage() {
                   <button
                     onClick={togglePip}
                     title={t.pip}
-                    className={`rounded-lg p-2 transition hover:bg-white/15 ${isPip ? "text-accent" : ""}`}
+                    className={`player-btn ${isPip ? "text-accent" : ""}`}
                   >
                     <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M19 7h-8v6h8V7zm4-4H1v18h22V3zm-2 16H3V5h18v14z" /></svg>
                   </button>
@@ -3849,7 +4066,7 @@ export function WatchPage() {
                   <button
                     onClick={() => setCompanionOpen((o) => !o)}
                     title={t.companion}
-                    className={`rounded-lg p-2 transition hover:bg-white/15 ${companionOpen ? "text-accent" : ""}`}
+                    className={`player-btn ${companionOpen ? "text-accent" : ""}`}
                   >
                     <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l1.9 5.7L19.6 9.6l-5.7 1.9L12 17.2l-1.9-5.7L4.4 9.6l5.7-1.9L12 2zm6.5 12l.9 2.6 2.6.9-2.6.9-.9 2.6-.9-2.6-2.6-.9 2.6-.9.9-2.6z" /></svg>
                   </button>
@@ -3859,7 +4076,7 @@ export function WatchPage() {
                 <button
                   onClick={() => (party.role ? setPartyPanelOpen((o) => !o) : startParty())}
                   title={t.wpPartyBtn}
-                  className={`relative rounded-lg p-2 transition hover:bg-white/15 ${party.role ? "text-accent" : ""}`}
+                  className={`relative player-btn ${party.role ? "text-accent" : ""}`}
                 >
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z" /></svg>
                   {party.members.length > 1 && (
@@ -3868,7 +4085,17 @@ export function WatchPage() {
                     </span>
                   )}
                 </button>
-                <button onClick={toggleFs} title="Fullscreen (f)" className="rounded-lg p-2 transition hover:bg-white/15">
+                {next && !isPartyClient && (
+                  <button
+                    onClick={() => goNextEpisode(false)}
+                    title={t.nextEpisode}
+                    className="ms-1 flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-gradient-to-r from-accent to-[#5EEAD4] px-3.5 text-xs font-extrabold text-[#0A0B12] shadow-glow transition hover:brightness-110"
+                  >
+                    {next.number != null ? t.playerEpisodeN(next.number) : t.nextEpisode}
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M6 18l8.5-6L6 6v12zM16 6h2v12h-2z" /></svg>
+                  </button>
+                )}
+                <button onClick={toggleFs} title="Fullscreen (f)" className="player-btn">
                   {isFullscreen ? (
                     <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z" /></svg>
                   ) : (
@@ -3901,7 +4128,7 @@ export function WatchPage() {
               </button>
             ) : (
               <>
-                {!allBroken && <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />}
+                {!allBroken && <LogoLoader size={77} />}
                 <p className="text-sm">
                   {loadingServers ? t.loadingServers
                     : allBroken ? t.noVideo
@@ -4017,7 +4244,7 @@ export function WatchPage() {
           )}
           {recapState === "loading" && (
             <div className="mt-3 flex h-11 items-center justify-center gap-2 text-sm text-text-secondary">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+              <LogoLoader size={24} />
               {t.recapLoading}
             </div>
           )}
@@ -4059,7 +4286,7 @@ export function WatchPage() {
           <h2 className="flex items-center gap-2 font-display text-sm font-bold uppercase tracking-wider text-text-secondary">
             {t.servers} ({sortedServers.length})
             {(loadingServers || searchingMoreServers) && (
-              <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+              <LogoLoader size={22} />
             )}
           </h2>
           <button
@@ -4068,9 +4295,11 @@ export function WatchPage() {
             title={t.refreshServers}
             className="flex items-center gap-1.5 rounded-full border border-white/10 bg-surface px-3 py-1.5 text-xs font-semibold text-text-secondary transition hover:border-white/30 hover:text-white disabled:opacity-40 disabled:hover:border-white/10"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" className={loadingServers ? "animate-spin" : ""}>
+            {loadingServers ? <LogoLoader size={22} /> : (
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
               <path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z" />
             </svg>
+            )}
             {t.refreshServers}
           </button>
         </div>

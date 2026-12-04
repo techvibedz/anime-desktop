@@ -18,6 +18,7 @@ import {
   type ChatMessage,
 } from "../lib/adminChat";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 function timeLabel(iso: string): string {
   const d = new Date(iso);
@@ -125,7 +126,7 @@ export function ChatPage() {
       <div ref={scrollRef} className="mt-4 flex-1 overflow-y-auto rounded-2xl border border-white/10 bg-surface p-4">
         {!loaded ? (
           <div className="flex h-full items-center justify-center">
-            <span className="h-6 w-6 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <LogoLoader size={36} />
           </div>
         ) : !thread ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
@@ -225,7 +226,7 @@ export function ChatPage() {
             className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-surface text-text-secondary transition-colors hover:border-white/25 hover:text-white disabled:opacity-40"
           >
             {sendingPhoto ? (
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
+              <LogoLoader size={24} tone="light" />
             ) : (
               <BubbleIcon d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z|M16 13a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z" size={22} />
             )}
@@ -238,7 +239,7 @@ export function ChatPage() {
             className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-accent text-black transition-colors hover:bg-accent-bright disabled:opacity-40"
           >
             {sending ? (
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/30 border-t-transparent" />
+              <LogoLoader size={24} tone="dark" />
             ) : (
               <BubbleIcon d="M22 2 11 13|M22 2 15 22 11 13 2 9 22 2" size={22} />
             )}

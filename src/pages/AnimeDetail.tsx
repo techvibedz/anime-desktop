@@ -30,6 +30,7 @@ import { Pill, PosterFrame } from "../components/AnimeCard";
 import { DownloadPicker } from "../components/DownloadPicker";
 import type { DownloadMeta } from "../lib/downloads";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 type SourceId = "witanime" | "anime4up" | "anime3rb";
 type TabKey = "episodes" | "related" | "maylike" | "info";
@@ -512,6 +513,7 @@ export function AnimeDetailPage() {
       <div className="space-y-8">
         <div className="relative -mx-8 -mt-[92px] h-[440px] overflow-hidden">
           <div className="shimmer absolute inset-0" />
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center pb-10"><LogoLoader size={88} /></div>
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-bg via-bg/60 to-transparent px-8 pb-8 pt-24">
             <p className="text-xs font-semibold text-accent">{t.loading}</p>
             {provisionalTitle && (
@@ -1072,7 +1074,7 @@ function PosterGrid({
   if (loading) {
     return (
       <div className="flex flex-col items-center gap-3 py-16 text-text-muted">
-        <span className="h-7 w-7 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+        <LogoLoader size={67} />
         <span className="text-sm">{t.loading}</span>
       </div>
     );
@@ -1103,7 +1105,7 @@ function PosterGrid({
                   {item.image ? <img src={item.image} alt="" className="h-full w-full object-cover" loading="lazy" /> : <div className="h-full w-full shimmer" />}
                   {resolving && (
                     <span className="absolute inset-0 flex items-center justify-center bg-black/60">
-                      <span className="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+                      <LogoLoader size={30} />
                     </span>
                   )}
                 </div>
@@ -1130,7 +1132,7 @@ function PosterGrid({
                   topEnd={<MalCardBadge title={item.title} />}
                   overlay={resolving ? (
                     <span className="absolute inset-0 z-20 flex items-center justify-center bg-black/60">
-                      <span className="h-7 w-7 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+                      <LogoLoader size={67} />
                     </span>
                   ) : undefined}
                 />
@@ -1165,7 +1167,7 @@ function InfoTab({ title, metadata }: { title: string; metadata: Record<string, 
   if (fields === null && rows.length === 0) {
     return (
       <div className="flex flex-col items-center gap-3 py-16 text-text-muted">
-        <span className="h-7 w-7 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+        <LogoLoader size={67} />
         <span className="text-sm">{t.loading}</span>
       </div>
     );

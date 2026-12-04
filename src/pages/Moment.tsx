@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { fetchMoment, isMomentId } from "../lib/moments";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 export function MomentPage() {
   const { id } = useParams<{ id: string }>();
@@ -50,7 +51,7 @@ export function MomentPage() {
         </>
       ) : (
         <>
-          <span className="h-9 w-9 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <LogoLoader size={86} />
           <p className="text-sm text-text-muted">{t.momentOpening}</p>
         </>
       )}

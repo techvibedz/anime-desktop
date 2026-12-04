@@ -9,6 +9,7 @@ import { useAuth } from "../../lib/auth";
 import { isAdmin, subscribeOnlineUsers, type OnlineUser } from "../../lib/presence";
 import { fetchAllUsage, type UsageRow } from "../../lib/usage";
 import { t } from "../../lib/i18n";
+import { LogoLoader } from "../../components/LogoLoader";
 
 type FilterKey = "all" | "online" | "active" | "inactive";
 type SortKey = "recent" | "time" | "sessions";
@@ -205,7 +206,7 @@ export function AdminUsersPage() {
 
       {!loaded ? (
         <div className="flex justify-center py-16">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <LogoLoader size={77} />
         </div>
       ) : rows.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-white/10 p-12 text-center">

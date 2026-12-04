@@ -8,6 +8,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../lib/auth";
 import { fetchTopGenres, GENRE_AR, loadWrapped, publishWrapped, toPublicPayload, type WrappedStats } from "../lib/wrapped";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 const PERSONALITY_GLYPH: Record<string, string> = {
   night_owl: "🦉", marathoner: "🏃", completer: "🏆", explorer: "🧭", loyal: "💞", weekend: "🎉", fan: "✨",
@@ -194,7 +195,7 @@ export function WrappedPage() {
 
       {!stats ? (
         <div className="flex flex-col items-center gap-3 py-24 text-text-muted">
-          <span className="h-9 w-9 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <LogoLoader size={86} />
           <p className="text-sm">{t.wrappedLoading}</p>
         </div>
       ) : stats.episodes === 0 ? (
@@ -214,7 +215,7 @@ export function WrappedPage() {
               className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-accent text-[15px] font-bold text-on-accent transition hover:bg-accent-bright disabled:opacity-70"
             >
               {busy
-                ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black" />
+                ? <LogoLoader size={24} tone="dark" />
                 : <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></svg>}
               {t.wrappedShareLink}
             </button>

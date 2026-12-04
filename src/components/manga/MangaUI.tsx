@@ -8,6 +8,7 @@ import { mangaPosterUrl, upgradeMangaCover } from "../../lib/manga/cover";
 import { mangaDetailPath } from "../../lib/manga/nav";
 import type { MangaCard } from "../../lib/manga/types";
 import type { CardLayout } from "../../lib/cardLayout";
+import { LogoLoader } from "../LogoLoader";
 
 /** Stroke icon — same voice as the sidebar icons. */
 export function MIcon({ d, size = 20, className = "" }: { d: string; size?: number; className?: string }) {
@@ -132,7 +133,7 @@ export function MangaState({ icon, variant = "empty", title, message, primary, d
     <div className="flex flex-col items-center justify-center gap-3.5 px-7 py-16 text-center">
       <div className={`flex h-[76px] w-[76px] items-center justify-center rounded-lg border ${dark ? "border-m-night-line bg-m-night-panel text-m-night-accent" : "border-m-line bg-m-sheet text-m-accent"}`}>
         {variant === "loading"
-          ? <div className={`h-7 w-7 animate-spin rounded-full border-2 border-t-transparent ${dark ? "border-m-night-accent" : "border-m-accent"}`} />
+          ? <LogoLoader size={60} tone={dark ? "manga-night" : "manga"} />
           : <MIcon d={icon} size={30} />}
       </div>
       <div className={`text-lg font-bold ${dark ? "text-m-sheet" : "text-m-ink"}`}>{title}</div>

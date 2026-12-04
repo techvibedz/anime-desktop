@@ -22,6 +22,7 @@ import {
   type Chat,
 } from "../../lib/adminChat";
 import { t } from "../../lib/i18n";
+import { LogoLoader } from "../../components/LogoLoader";
 
 function timeLabel(iso: string): string {
   const d = new Date(iso);
@@ -193,7 +194,7 @@ export function AdminChatViewPage() {
       <div className="flex-1 space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-bg p-4">
         {!loaded ? (
           <div className="flex justify-center py-16">
-            <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <LogoLoader size={77} />
           </div>
         ) : messages.length === 0 ? (
           <div className="py-14 text-center">
@@ -250,7 +251,7 @@ export function AdminChatViewPage() {
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-surface text-text-secondary transition hover:text-white disabled:opacity-35"
         >
           {sendingPhoto ? (
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <LogoLoader size={24} />
           ) : (
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
               <path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z" />
@@ -279,7 +280,7 @@ export function AdminChatViewPage() {
           className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-accent text-black transition hover:bg-accent-bright disabled:opacity-35"
         >
           {sending ? (
-            <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/60 border-t-transparent" />
+            <LogoLoader size={24} tone="dark" />
           ) : (
             <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" className="-scale-x-100">
               <path d="M2.5 21.5 23 12 2.5 2.5 2.5 10l14 2-14 2z" />

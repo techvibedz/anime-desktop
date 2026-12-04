@@ -6,6 +6,7 @@ import { memo } from "react";
 import { CompletionBadge } from "./CompletionBadge";
 import { Pill, PosterFrame } from "./AnimeCard";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "./LogoLoader";
 
 export interface CatalogCardData {
   id: number;
@@ -44,7 +45,7 @@ export const CatalogCard = memo(function CatalogCard({
         bottomEnd={<CompletionBadge hrefs={[item.href]} titles={[item.title]} className="" />}
         overlay={loading ? (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/60">
-            <div className="h-7 w-7 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <LogoLoader size={67} />
           </div>
         ) : undefined}
       />

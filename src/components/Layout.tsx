@@ -7,6 +7,7 @@ import { isAdmin } from "../lib/presence";
 import { useOnlineStatus } from "../lib/net";
 import { t } from "../lib/i18n";
 import { LiquidGlassDefs } from "./LiquidGlassDefs";
+import { LogoLoader } from "./LogoLoader";
 
 // Stroke icon set — one visual voice for the whole shell.
 export function Icon({ d, size = 20, stroke = 1.8 }: { d: string; size?: number; stroke?: number }) {
@@ -349,7 +350,7 @@ export function Layout() {
                 title={t.refresh}
                 className="relative flex h-10 w-10 items-center justify-center rounded-full lg lg-refract lg-hover lg-in-bar lg-in-bar text-white disabled:opacity-60"
               >
-                <span className={refreshing ? "animate-spin" : ""}><Icon d={ICONS.refresh} size={18} /></span>
+                {refreshing ? <LogoLoader size={30} /> : <Icon d={ICONS.refresh} size={18} />}
               </button>
               <Link
                 to="/notifications"

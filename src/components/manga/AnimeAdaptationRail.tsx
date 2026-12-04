@@ -7,6 +7,7 @@ import { useNavigate } from "react-router-dom";
 import { findAnimeAdaptations, type AnimeAdaptation } from "../../lib/mangaAdaptations";
 import { resolveSourceUrl } from "../../lib/schedule";
 import { t } from "../../lib/i18n";
+import { LogoLoader } from "../LogoLoader";
 
 export function AnimeAdaptationRail({ titles }: { titles: string[] }) {
   const navigate = useNavigate();
@@ -62,7 +63,7 @@ export function AnimeAdaptationRail({ titles }: { titles: string[] }) {
               {it.image && <img src={it.image} alt="" loading="lazy" className="h-full w-full object-cover transition duration-300 group-hover:scale-105" />}
               {busyId === it.anilistId && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/45">
-                  <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                  <LogoLoader size={36} tone="light" />
                 </div>
               )}
             </div>

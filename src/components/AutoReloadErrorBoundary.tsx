@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { LogoLoader } from "./LogoLoader";
 
 type Props = { children: ReactNode };
 type State = { error: Error | null; retrying: boolean };
@@ -32,7 +33,7 @@ export class AutoReloadErrorBoundary extends Component<Props, State> {
     if (this.state.error) {
       return (
         <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-bg px-6 text-center text-text-secondary">
-          <div className="h-10 w-10 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <LogoLoader size={96} />
           <p className="text-sm font-semibold text-white">
             {this.state.retrying ? "Reloading Pantoufa..." : "Something failed while loading."}
           </p>

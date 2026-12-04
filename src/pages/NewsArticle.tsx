@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { fetchNewsArticle, getNewsItem, type ArticleBlock, type NewsItem } from "../lib/news";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 export function NewsArticlePage() {
   const { id } = useParams<{ id: string }>();
@@ -108,7 +109,7 @@ export function NewsArticlePage() {
           </div>
         ) : blocks === undefined ? (
           <div className="flex items-center justify-center gap-3 py-8 text-sm text-text-secondary">
-            <div className="h-5 w-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+            <LogoLoader size={30} />
             {t.loading}
           </div>
         ) : (

@@ -12,6 +12,7 @@ import {
 import { toAnimeUrl } from "../lib/favorites";
 import { usePosterImage } from "../lib/posters";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 function timeAgo(ts: number): string {
   const mins = Math.floor((Date.now() - ts) / 60000);
@@ -104,11 +105,13 @@ export function NotificationsPage() {
             title={t.refresh}
             className="rounded-lg border border-white/10 bg-surface p-2 text-text-muted transition hover:border-white/25 hover:text-white disabled:opacity-60"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className={refreshing ? "animate-spin" : ""}>
+            {refreshing ? <LogoLoader size={24} /> : (
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M23 4v6h-6" />
               <path d="M1 20v-6h6" />
               <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
             </svg>
+            )}
           </button>
           {items.length > 0 && (
             <button

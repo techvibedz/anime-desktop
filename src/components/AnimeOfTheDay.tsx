@@ -19,6 +19,7 @@ import { resolveSourceUrl } from "../lib/schedule";
 import { checkOnline } from "../lib/net";
 import { usePosterImage } from "../lib/posters";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "./LogoLoader";
 
 const PICK_KEY = "@daily_pick_v2";
 const MAX_CANDIDATES = 6;
@@ -225,7 +226,7 @@ export function AnimeOfTheDay() {
                 onClick={openWatch}
                 className="inline-flex h-11 items-center gap-2 rounded-control bg-accent px-6 text-sm font-extrabold text-on-accent transition-colors hover:bg-accent-bright"
               >
-                {opening ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-on-accent/30 border-t-on-accent" /> : <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M8 5v14l11-7z" /></svg>}
+                {opening ? <LogoLoader size={24} tone="dark" /> : <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden><path d="M8 5v14l11-7z" /></svg>}
                 {t.watchNow}
               </button>
               <button

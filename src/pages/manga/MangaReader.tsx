@@ -29,6 +29,7 @@ import {
 } from "../../lib/manga/store";
 import { mangaDetailPath, mangaReaderPath } from "../../lib/manga/nav";
 import { ChapterRow, ChoiceChip, ICONS, MangaSkeleton, MangaState, MIcon } from "../../components/manga/MangaUI";
+import { LogoLoader } from "../../components/LogoLoader";
 
 type ReaderMode = "vertical" | "paged" | "pagedV";
 type ReaderDirection = "ltr" | "rtl";
@@ -829,7 +830,7 @@ export function MangaReaderPage() {
         </div>
       ) : !pages ? (
         <div className="flex h-full flex-col items-center justify-center gap-4">
-          <div className="h-10 w-10 animate-spin rounded-full border-2 border-m-night-accent border-t-transparent" />
+          <LogoLoader size={96} tone="manga-night" />
           <div className="text-sm font-semibold text-m-night-muted">{t.mangaLoadingChapter}</div>
           {chapterNumber && <div className="text-xs text-m-night-muted">الفصل {chapterNumber}</div>}
         </div>

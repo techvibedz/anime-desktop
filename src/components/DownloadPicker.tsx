@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { listDownloadServers, type DownloadServer } from "../lib/api";
 import { startDownload, type DownloadMeta } from "../lib/downloads";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "./LogoLoader";
 
 function sourceLabel(provider: string): string {
   if (provider === "vid3rb") return "Anime3rb";
@@ -61,7 +62,7 @@ export function DownloadPicker({
         <div className="mt-4 max-h-[55vh] space-y-2 overflow-y-auto pe-1">
           {servers === null ? (
             <div className="flex flex-col items-center gap-3 py-8 text-text-muted">
-              <span className="h-7 w-7 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+              <LogoLoader size={67} />
               <span className="text-xs">{t.loadingServers}</span>
             </div>
           ) : servers.length === 0 ? (

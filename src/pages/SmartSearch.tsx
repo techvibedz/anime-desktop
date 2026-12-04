@@ -9,6 +9,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { AI_SEARCH_MAX_PAGE, aiSearch, type AiSearchEntry } from "../lib/aiSearch";
 import { resolveSourceUrl } from "../lib/schedule";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 const EXAMPLES = [
   "أنمي رومانسي مدرسي خفيف ومضحك",
@@ -145,7 +146,7 @@ export function SmartSearchPage() {
           className="mt-3 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-accent text-sm font-bold text-on-accent transition hover:bg-accent-bright disabled:opacity-45"
         >
           {state === "loading"
-            ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black" />
+            ? <LogoLoader size={24} tone="dark" />
             : <Sparkle />}
           {state === "loading" ? t.aiSearchThinking : t.smartSearchRun}
         </button>
@@ -203,7 +204,7 @@ export function SmartSearchPage() {
                   {item.image && <img src={item.image} alt="" loading="lazy" className="h-full w-full object-cover transition duration-500 group-hover:scale-105" />}
                   {busyId === item.anilistId && (
                     <div className="absolute inset-0 flex items-center justify-center bg-black/55">
-                      <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                      <LogoLoader size={36} tone="light" />
                     </div>
                   )}
                 </div>
@@ -232,7 +233,7 @@ export function SmartSearchPage() {
                   className="flex h-11 w-full max-w-sm items-center justify-center gap-2 rounded-full border border-accent/35 bg-accent/10 text-sm font-bold text-accent transition hover:bg-accent/15 disabled:opacity-60"
                 >
                   {more === "loading"
-                    ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-accent/30 border-t-accent" />
+                    ? <LogoLoader size={24} />
                     : <Sparkle />}
                   {more === "loading" ? t.aiSearchMoreLoading : more === "error" ? t.retry : t.aiSearchMore}
                 </button>

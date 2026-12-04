@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { askCompanion } from "../lib/companion";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "./LogoLoader";
 
 // رفيق الأنمي — spoiler-safe AI companion drawer, ported from the mobile
 // watch screen's CompanionSheet. Purely presentational + self-contained: the
@@ -163,7 +164,7 @@ export function CompanionPanel({
               ))}
               {busy && (
                 <div className="mr-auto flex max-w-[92%] items-center gap-2 rounded-xl border border-white/10 bg-surface px-3 py-2 text-sm text-text-secondary">
-                  <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+                  <LogoLoader size={22} />
                   {slow ? t.companionThinkingSlow : t.companionThinking}
                 </div>
               )}

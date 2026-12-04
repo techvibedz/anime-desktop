@@ -32,6 +32,7 @@ import {
 } from "../lib/settings";
 import { pullHistoryFromCloud } from "../lib/history";
 import { storage } from "../lib/storage";
+import { LogoLoader } from "../components/LogoLoader";
 
 type IconName =
   | "bell" | "globe" | "heart" | "send" | "playNext" | "skipIntro"
@@ -120,7 +121,7 @@ function ActionRow({ icon, title, desc, onPress, danger, busy, testId }: {
         <span className="mt-0.5 block text-xs leading-5 text-text-muted">{desc}</span>
       </span>
       {busy ? (
-        <span className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-white/20 border-t-accent" />
+        <LogoLoader size={24} tone="light" className="shrink-0" />
       ) : (
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-text-muted" aria-hidden>
           <path d="m14 6-6 6 6 6" />

@@ -31,6 +31,7 @@ import type { MangaCard, MangaHome, MangaSort } from "../../lib/manga/types";
 import { useCardLayout, type CardLayout } from "../../lib/cardLayout";
 import { CardLayoutControl } from "../../components/CardLayoutControl";
 import { ChoiceChip, ICONS, MangaCardTile, MangaCover, MangaPage, MangaSkeleton, MangaState, MIcon } from "../../components/manga/MangaUI";
+import { LogoLoader } from "../../components/LogoLoader";
 
 const MAX_GENRES = 3;
 const RAIL_W = 168;
@@ -247,7 +248,7 @@ export function MangaHubPage() {
     <div className="flex justify-center py-8">
       <button type="button" onClick={() => void loadMore()} disabled={loadingMore || searching}
         className="flex min-h-[48px] min-w-[180px] items-center justify-center rounded border border-m-accent px-6 text-sm font-bold text-m-accent transition-colors hover:bg-m-accent-wash disabled:opacity-60">
-        {loadingMore ? <span className="h-5 w-5 animate-spin rounded-full border-2 border-m-accent border-t-transparent" /> : t.mangaLoadMore}
+        {loadingMore ? <LogoLoader size={30} tone="manga" /> : t.mangaLoadMore}
       </button>
     </div>
   ) : null;
@@ -294,7 +295,7 @@ export function MangaHubPage() {
           )}
 
           <div className="mb-4 mt-5 flex items-center gap-3 text-sm font-semibold text-m-muted">
-            {searching && <span className="h-4 w-4 animate-spin rounded-full border-2 border-m-accent border-t-transparent" />}
+            {searching && <LogoLoader size={24} tone="manga" />}
             {searching ? t.loading : `${shown.length} نتيجة`}
           </div>
 
@@ -331,7 +332,7 @@ export function MangaHubPage() {
             <div className="flex items-center gap-2">
               <button type="button" onClick={() => void loadHome(true)} disabled={refreshing} aria-label={t.refresh}
                 className="flex h-11 w-11 items-center justify-center rounded border border-m-line bg-m-sheet text-m-ink hover:border-m-ink disabled:opacity-60">
-                <MIcon d={ICONS.refresh} size={18} className={refreshing ? "animate-spin" : ""} />
+                {refreshing ? <LogoLoader size={30} tone="manga" /> : <MIcon d={ICONS.refresh} size={18} />}
               </button>
               <Link to={MANGA_LIBRARY_PATH} className="flex h-11 items-center gap-2 rounded border border-m-line bg-m-sheet px-4 text-sm font-bold text-m-ink hover:border-m-ink">
                 <MIcon d={ICONS.bookmark} size={18} />مكتبتي
@@ -548,7 +549,8 @@ function FilterBlock({ label, children }: { label: string; children: ReactNode }
 
 function GridSkeleton() {
   return (
-    <div className={MANGA_GRID.comfortable}>
+    <div className={`relative ${MANGA_GRID.comfortable}`}>
+      <div className="pointer-events-none absolute inset-x-0 top-24 z-10 flex justify-center"><LogoLoader size={80} tone="manga" /></div>
       {Array.from({ length: 12 }, (_, i) => (
         <div key={i}><MangaSkeleton className="aspect-[2/3] w-full" /><MangaSkeleton className="mt-2 h-3.5 w-3/4" /></div>
       ))}
@@ -559,7 +561,10 @@ function GridSkeleton() {
 function HubSkeleton() {
   return (
     <div className="mt-9 space-y-8">
-      <MangaSkeleton className="h-[260px] w-full rounded-lg" />
+      <div className="relative">
+        <MangaSkeleton className="h-[260px] w-full rounded-lg" />
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center"><LogoLoader size={80} tone="manga" /></div>
+      </div>
       {[0, 1].map((row) => (
         <div key={row}>
           <MangaSkeleton className="mb-4 h-6 w-40" />

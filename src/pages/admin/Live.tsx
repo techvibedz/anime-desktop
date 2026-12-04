@@ -7,6 +7,7 @@ import { Navigate } from "react-router-dom";
 import { useAuth } from "../../lib/auth";
 import { isAdmin, subscribeOnlineUsers, type OnlineUser } from "../../lib/presence";
 import { t } from "../../lib/i18n";
+import { LogoLoader } from "../../components/LogoLoader";
 
 function timeAgo(iso: string): string {
   const ms = Date.now() - new Date(iso).getTime();
@@ -59,7 +60,7 @@ export function AdminLivePage() {
 
       {!loaded ? (
         <div className="flex justify-center py-16">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+          <LogoLoader size={77} />
         </div>
       ) : users.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-white/10 p-12 text-center">

@@ -15,6 +15,7 @@ import { CardLayoutControl } from "../components/CardLayoutControl";
 import { useCardLayout, type CardLayout } from "../lib/cardLayout";
 import { Shimmer } from "../components/Shimmer";
 import { t } from "../lib/i18n";
+import { LogoLoader } from "../components/LogoLoader";
 
 type Resolved = CatalogAnime & { sourceHref: string };
 
@@ -130,7 +131,7 @@ export function SeasonsPage() {
           )}
           {loading && (
             <div className="flex justify-center py-4">
-              <div className="h-6 w-6 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+              <LogoLoader size={36} />
             </div>
           )}
         </>

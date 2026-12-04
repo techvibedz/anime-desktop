@@ -15,6 +15,7 @@ import { setLogUser } from "./lib/remoteLog";
 import { normalizePartyCode, takePendingInvite } from "./lib/partyInvite";
 import { flushMangaCloudSync, startMangaCloudSync } from "./lib/manga/cloud";
 import { claimLocalData } from "./lib/accountData";
+import { LogoLoader } from "./components/LogoLoader";
 
 // Route-level code splitting. Home stays eager (first paint); everything else
 // loads on demand — most importantly Watch, which pulls in hls.js.
@@ -63,7 +64,7 @@ const GUEST_PATHS = ["/welcome", "/login", "/register", "/forgot"];
 function PageSpinner() {
   return (
     <div className="flex min-h-[50vh] items-center justify-center">
-      <div className="h-10 w-10 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+      <LogoLoader size={96} />
     </div>
   );
 }
@@ -177,7 +178,7 @@ export default function App() {
   if (!ready) {
     return (
       <div className="flex h-screen items-center justify-center bg-bg">
-        <div className="h-12 w-12 animate-spin rounded-full border-2 border-accent border-t-transparent" />
+        <LogoLoader size={96} />
       </div>
     );
   }

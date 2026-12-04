@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { t } from "../lib/i18n";
 import { openBridgeChapter, prefetchBridgeManga, voteMangaBridge, type BridgeInfo } from "../lib/mangaBridge";
+import { LogoLoader } from "./LogoLoader";
 
 function BookIcon({ size = 16 }: { size?: number }) {
   return (
@@ -21,10 +22,7 @@ function BookIcon({ size = 16 }: { size?: number }) {
 
 function Spinner({ dark }: { dark?: boolean }) {
   return (
-    <span
-      className={`h-4 w-4 shrink-0 animate-spin rounded-full border-2 ${dark ? "border-black/25 border-t-black" : "border-white/30 border-t-white"}`}
-      aria-hidden
-    />
+    <LogoLoader size={24} tone={dark ? "dark" : "light"} />
   );
 }
 
