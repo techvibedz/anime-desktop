@@ -3734,17 +3734,22 @@ app.whenReady().then(() => {
           });
         }
 
-        const MAX_LOCAL_CHUNK = 4 * 1024 * 1024;
+        // Serve the WHOLE requested range as a stream. Chromium's media stack
+        // issues one open-ended `bytes=N-` request per seek and never asks
+        // for the rest when a reply comes back short, so the old 4 MB cap
+        // left it with only the first few MB: any seek past that hit
+        // "end of data" and the player jumped to the end/restarted. Streaming
+        // keeps memory flat; a seek cancels this stream and opens a new range.
         let start: number;
         let end: number;
         if (!match[1]) {
-          const suffix = Math.min(MAX_LOCAL_CHUNK, Math.max(1, parseInt(match[2], 10) || 0));
+          const suffix = Math.max(1, parseInt(match[2], 10) || 0);
           start = Math.max(0, size - suffix);
           end = size - 1;
         } else {
           start = parseInt(match[1], 10);
           const requestedEnd = match[2] ? parseInt(match[2], 10) : size - 1;
-          end = Math.min(requestedEnd, start + MAX_LOCAL_CHUNK - 1, size - 1);
+          end = Math.min(requestedEnd, size - 1);
         }
 
         if (!Number.isFinite(start) || start < 0 || start >= size || end < start) {
@@ -3755,22 +3760,29 @@ app.whenReady().then(() => {
         }
 
         const length = end - start + 1;
-        const handle = await fs.promises.open(p, "r");
-        try {
-          const buffer = Buffer.allocUnsafe(length);
-          const { bytesRead } = await handle.read(buffer, 0, length, start);
-          const actualEnd = start + bytesRead - 1;
-          return new Response(buffer.subarray(0, bytesRead), {
-            status: 206,
-            headers: {
-              ...commonHeaders,
-              "Content-Length": String(bytesRead),
-              "Content-Range": `bytes ${start}-${actualEnd}/${size}`,
-            },
-          });
-        } finally {
-          await handle.close();
-        }
+        const file = fs.createReadStream(p, { start, end, highWaterMark: 1024 * 1024 });
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            file.on("data", (chunk) => {
+              controller.enqueue(new Uint8Array(chunk as Buffer));
+              // Backpressure: don't read the whole file into memory ahead of
+              // the player — resume only when the consumer pulls again.
+              if ((controller.desiredSize ?? 1) <= 0) file.pause();
+            });
+            file.on("end", () => { try { controller.close(); } catch {} });
+            file.on("error", (err) => { try { controller.error(err); } catch {} });
+          },
+          pull() { file.resume(); },
+          cancel() { file.destroy(); },
+        }, { highWaterMark: 4 });
+        return new Response(body, {
+          status: 206,
+          headers: {
+            ...commonHeaders,
+            "Content-Length": String(length),
+            "Content-Range": `bytes ${start}-${end}/${size}`,
+          },
+        });
       }
 
       return net.fetch(pathToFileURL(p).href, {
