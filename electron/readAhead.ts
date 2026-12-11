@@ -35,6 +35,22 @@ const CLOSE_GRACE_MS = 15_000;
 const MAX_SESSIONS = 3;
 const META_TIMEOUT_MS = 25_000;
 const DATA_TIMEOUT_MS = 45_000;
+// Lane re-roll. The user's ISP spreads TCP connections over routes of wildly
+// different speed (measured 2026-12-11: 0.4 to 19.7 MB/s for six parallel
+// connections to one server), so one unlucky connection used to throttle a
+// whole episode on a fast line. The downloader watches its live rate and
+// reconnects (= a new lane) when it is clearly below what the file needs or
+// what a better lane already delivered. Only one connection at a time, since
+// vid3rb 503s a second one.
+const LANE_GRACE_MS = 1500;           // CDNs burst first, then pace
+const LANE_WINDOW_MS = 4000;
+const LANE_STALL_MS = 8000;           // no bytes at all this long: always reconnect
+const LANE_NEED_HEADROOM = 1.6;       // vid3rb paces at ~2.4x the bitrate; stay under that
+const LANE_SLOW_VS_BEST = 0.45;
+const LANE_PLENTY_X_NEED = 8;         // this fast is fast enough, whatever the best was
+const LANE_EXPLORE_BELOW = 1.5 * 1048576;
+const LANE_REROLL_BUDGET = 8;         // per LANE_BUDGET_WINDOW_MS, stalls excepted
+const LANE_BUDGET_WINDOW_MS = 2 * 60_000;
 
 // Electron types IncomingMessage as a plain emitter; at runtime it is a Node
 // Readable, so pause/resume give real TCP backpressure.
@@ -72,6 +88,13 @@ class RaSession {
   private generation = 0;
   // throughput samples (bytes written) for stats
   private rate: { t: number; b: number }[] = [];
+  // lane (current connection) samples since it started or last resumed
+  private lane: { t: number; b: number }[] = [];
+  private laneSince = 0;
+  private laneTimer: ReturnType<typeof setInterval> | null = null;
+  private laneBest = 0;
+  private rerolls: number[] = [];
+  private diskHeld = false;
   finalHost = "";
   closed = false;
 
@@ -152,15 +175,56 @@ class RaSession {
       return;
     }
     if (this.covers(gap)) {
-      if (this.paused) { this.paused = false; try { if (this.msg) flow(this.msg, true); } catch {} }
+      if (this.paused) { this.paused = false; this.laneResumed(); try { if (this.msg) flow(this.msg, true); } catch {} }
       return;
     }
     if (this.retryTimer) return; // backing off after an upstream error
     this.startDownload(gap);
   }
 
+  /** bytes/s the file needs to play in real time (0 = unknown). */
+  private needRate(): number {
+    return this.total > 0 ? this.total / Math.max(60, this.runtimeSec) : 0;
+  }
+
+  private laneResumed() {
+    this.lane = [];
+    this.laneSince = Date.now();
+  }
+
+  /** Called every second while a download is live. */
+  checkLane() {
+    if (!this.msg || this.paused || this.diskHeld || this.closed || this.fatal || !this.laneSince) return;
+    const now = Date.now();
+    const age = now - this.laneSince;
+    const lastByte = this.lane.length ? this.lane[this.lane.length - 1].t : this.laneSince;
+    const stalled = now - lastByte >= LANE_STALL_MS;
+    if (!stalled && age < LANE_GRACE_MS + LANE_WINDOW_MS) return;
+    while (this.lane.length && now - this.lane[0].t > LANE_WINDOW_MS) this.lane.shift();
+    const rate = this.lane.reduce((n, r) => n + r.b, 0) / (LANE_WINDOW_MS / 1000);
+    if (!stalled) this.laneBest = Math.max(this.laneBest, rate);
+    const need = this.needRate();
+    let slow = stalled;
+    if (!slow && need > 0 && rate < need * LANE_NEED_HEADROOM) slow = true;
+    if (!slow && this.laneBest > 0 && rate < this.laneBest * LANE_SLOW_VS_BEST
+      && !(need > 0 && rate >= need * LANE_PLENTY_X_NEED)) slow = true;
+    if (!slow && need === 0 && rate < LANE_EXPLORE_BELOW) slow = true;
+    if (!slow) return;
+    if (!stalled) {
+      this.rerolls = this.rerolls.filter((t) => now - t < LANE_BUDGET_WINDOW_MS);
+      if (this.rerolls.length >= LANE_REROLL_BUDGET) return; // every lane is slow: live with it
+      this.rerolls.push(now);
+    }
+    console.info(`[read-ahead] ${this.finalHost || "stream"} lane ${Math.round(rate / 1024)}KB/s`
+      + ` (need ${Math.round(need / 1024)}, best ${Math.round(this.laneBest / 1024)})${stalled ? " stalled" : ""} -> new connection`);
+    this.startDownload(Math.max(this.dlPos, this.dlStart));
+  }
+
   stopDownload() {
     this.generation++;
+    if (this.laneTimer) { clearInterval(this.laneTimer); this.laneTimer = null; }
+    this.laneSince = 0;
+    this.diskHeld = false;
     if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
     const r = this.req;
     this.req = null; this.msg = null; this.paused = false;
@@ -212,12 +276,16 @@ class RaSession {
       this.failures = 0;
       this.msg = msg;
       this.notify();
+      this.laneResumed();
+      if (this.laneTimer) clearInterval(this.laneTimer);
+      this.laneTimer = setInterval(() => { if (gen === this.generation) this.checkLane(); }, 1000);
       msg.on("data", (chunk: Buffer) => {
         if (gen !== this.generation) return;
+        this.lane.push({ t: Date.now(), b: chunk.length });
         const at = this.dlPos;
         this.dlPos += chunk.length;
         this.queued += chunk.length;
-        if (this.queued > (8 << 20)) { try { flow(msg, false); } catch {} }
+        if (this.queued > (8 << 20) && !this.diskHeld) { this.diskHeld = true; try { flow(msg, false); } catch {} }
         this.writing = this.writing.then(() => new Promise<void>((resolve) => {
           if (this.closed) { resolve(); return; }
           let fd: number;
@@ -231,7 +299,11 @@ class RaSession {
               while (this.rate.length && now - this.rate[0].t > 20_000) this.rate.shift();
               this.notify();
             }
-            if (gen === this.generation && this.queued < (2 << 20) && !this.paused) { try { flow(msg, true); } catch {} }
+            if (gen === this.generation && this.diskHeld && this.queued < (2 << 20) && !this.paused) {
+              this.diskHeld = false;
+              this.laneResumed(); // a disk hold isn't the lane's fault
+              try { flow(msg, true); } catch {}
+            }
             if (gen === this.generation) this.pump();
             resolve();
           });

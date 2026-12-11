@@ -145,10 +145,127 @@ export function connectHost(host: string, port: number, sources = sourcesFor(hos
 }
 
 export function resetEdgeTunnel(): void {
+  hostBest.clear();
+  explored.clear();
   deadUntil.clear();
   lastGood.clear();
   goodCloudflare.length = 0;
   resolved.clear();
+}
+
+// ── Slow-lane retirement ─────────────────────────────────────────────────────
+// Measured 2026-12-11 on the user's ISP: six parallel connections to the SAME
+// server at the SAME moment ran at 0.4, 0.6, 0.6, 1.9, 3.2 and 19.7 MB/s. The
+// ISP spreads TCP flows (by source port) over routes of wildly different
+// speed, so "a server is slow" is often just "this connection drew a slow
+// lane". hls.js reuses one keep-alive tunnel for every segment, so a slow draw
+// used to throttle the whole episode.
+//
+// Each tunnel times its downstream bursts (only while the client is reading,
+// so read-ahead backpressure doesn't read as slowness). A tunnel clearly
+// slower than the best lane seen for its host is retired at the next request
+// boundary: the client's next request is refused on the reused socket, and
+// Chromium transparently resends it on a fresh connection, which means a new
+// lane. Nothing in flight is ever cut.
+const BURST_GAP_MS = 250;
+const MIN_BURST_BYTES = 384 << 10;
+const MIN_BURST_MS = 400;
+const LANE_MEMORY_MS = 3 * 60_000;
+const SLOW_VS_BEST = 0.45;          // retire below this fraction of the host's best lane
+const EXPLORE_BELOW = 1.5 * 1048576; // with no better lane known, explore when under 1.5MB/s
+const EXPLORE_BUDGET = 4;           // exploratory retirements per host per window
+const EXPLORE_WINDOW_MS = 2 * 60_000;
+const SAMPLE_BYTES = 1 << 20;       // judge a long download every ~1MB, not only at its end
+const REQUEST_MIN_BYTES = 90;       // smallest client write that can be a new request
+
+const hostBest = new Map<string, { rate: number; at: number }>();
+const explored = new Map<string, number[]>();
+
+/** Best recent lane throughput to this host (bytes/s), 0 when unknown. */
+export function laneBest(host: string): number {
+  const b = hostBest.get(host);
+  return b && Date.now() - b.at < LANE_MEMORY_MS ? b.rate : 0;
+}
+
+function noteLane(host: string, rate: number): void {
+  const b = hostBest.get(host);
+  if (!b || Date.now() - b.at >= LANE_MEMORY_MS || rate >= b.rate) hostBest.set(host, { rate, at: Date.now() });
+}
+
+/** Should a tunnel whose burst ran at `rate` be swapped for a fresh lane? */
+export function laneIsSlow(host: string, rate: number): boolean {
+  const best = laneBest(host);
+  if (best > 0 && rate < best * SLOW_VS_BEST) return true;
+  if (rate >= EXPLORE_BELOW) return false;
+  // No better lane known yet: look for one, within a budget, so a host that is
+  // slow on every lane doesn't pay a reconnect per request forever.
+  const now = Date.now();
+  const recent = (explored.get(host) || []).filter((t) => now - t < EXPLORE_WINDOW_MS);
+  if (recent.length >= EXPLORE_BUDGET) { explored.set(host, recent); return false; }
+  recent.push(now);
+  explored.set(host, recent);
+  return true;
+}
+
+function forward(host: string, client: net.Socket, upstream: net.Socket): void {
+  let lastDown = 0;
+  let markAt = 0;          // start of the current measuring window
+  let markBytes = 0;
+  let pausedAt = 0;        // client not reading: that time is not the lane's fault
+  let retire = false;
+  const measure = (now: number, final: boolean) => {
+    if (!markAt) return;
+    const ms = lastDown - markAt;
+    if (markBytes >= MIN_BURST_BYTES && ms >= MIN_BURST_MS && (final || markBytes >= SAMPLE_BYTES)) {
+      const rate = markBytes / (ms / 1000);
+      noteLane(host, rate);
+      if (!retire && laneIsSlow(host, rate)) retire = true;
+      markAt = final ? 0 : now;
+      markBytes = 0;
+    } else if (final) {
+      markAt = 0; markBytes = 0;
+    }
+  };
+  upstream.on("data", (chunk: Buffer) => {
+    const now = Date.now();
+    if (markAt && now - lastDown > BURST_GAP_MS) measure(now, true);
+    if (!markAt) markAt = now;
+    markBytes += chunk.length;
+    lastDown = now;
+    measure(now, false);
+    if (!client.write(chunk)) {
+      upstream.pause();
+      pausedAt = Date.now();
+    }
+  });
+  client.on("drain", () => {
+    if (pausedAt) {
+      // Slide the window past the pause so it neither ends the burst nor
+      // counts as slow time.
+      const paused = Date.now() - pausedAt;
+      pausedAt = 0;
+      if (markAt) { markAt += paused; lastDown += paused; }
+    }
+    upstream.resume();
+  });
+  client.on("data", (chunk: Buffer) => {
+    // A retired lane and the client starts a new request: refuse it. Chromium
+    // resends a request that failed on a reused socket before any reply, on a
+    // new connection (= a new lane). A request is a TLS record of 100+ bytes;
+    // the only mid-response client writes (HTTP/2 WINDOW_UPDATE / PING / SETTINGS
+    // acks) are records under ~60 bytes, and HTTP/1.1 never writes mid-response.
+    if (retire && !pausedAt && lastDown && chunk.length >= REQUEST_MIN_BYTES) {
+      client.destroy();
+      upstream.destroy();
+      return;
+    }
+    if (!upstream.write(chunk)) {
+      client.pause();
+      upstream.once("drain", () => client.resume());
+    }
+  });
+  upstream.on("end", () => { measure(Date.now(), true); client.end(); });
+  client.on("end", () => upstream.end());
 }
 
 export async function startEdgeTunnel(): Promise<number> {
@@ -162,11 +279,11 @@ export async function startEdgeTunnel(): Promise<number> {
       if (client.destroyed) { upstream.destroy(); return; }
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head.length) upstream.write(head);
+      upstream.setNoDelay(true);
       upstream.on("error", () => client.destroy());
       upstream.on("close", () => client.destroy());
       client.on("close", () => upstream.destroy());
-      upstream.pipe(client);
-      client.pipe(upstream);
+      forward(host, client, upstream);
     }, () => client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n"));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

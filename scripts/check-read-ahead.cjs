@@ -19,6 +19,9 @@ for (let i = 0; i < SIZE; i++) file[i] = (i * 2654435761) >>> 24;
 let upstreamRequests = [];
 let upstreamStatus = 206;
 let chunkDelayMs = 0;
+// Per-request lane speeds (ms between 64KB chunks; Infinity = stalls after the
+// first chunk). Consumed in order, then chunkDelayMs applies.
+let laneDelays = [];
 
 class FakeRequest extends EventEmitter {
   constructor(opts) { super(); this.url = opts.url; this.headers = {}; this.aborted = false; }
@@ -39,6 +42,8 @@ class FakeRequest extends EventEmitter {
       }
       let pos = start;
       const self = this;
+      const lane = laneDelays.length ? laneDelays.shift() : chunkDelayMs;
+      let sent = 0;
       const msg = new Readable({
         read() {
           if (self.aborted) { this.push(null); return; }
@@ -46,7 +51,9 @@ class FakeRequest extends EventEmitter {
           const n = Math.min(64 * 1024, SIZE - pos);
           const chunk = file.subarray(pos, pos + n);
           pos += n;
-          if (chunkDelayMs) setTimeout(() => this.push(chunk), chunkDelayMs); else this.push(chunk);
+          sent++;
+          if (lane === Infinity && sent > 1) return; // dead lane: never another byte
+          if (lane && lane !== Infinity) setTimeout(() => { if (!self.aborted) this.push(chunk); }, lane); else this.push(chunk);
         },
       });
       this.stream = msg;
@@ -143,6 +150,26 @@ function get(url, range) {
   ra.closeReadAhead(second.id);
   chunkDelayMs = 0;
 
+  // Lane re-roll: a connection on a slow route (here 64KB/s against a ~100KB/s
+  // file) is replaced by a fresh one from where it stopped; a stalled one too.
+  upstreamRequests = [];
+  laneDelays = [1000, 0];
+  const slow = await ra.openReadAhead('https://cdn.example/slow-lane.mp4', 61);
+  r = await get(slow.src, 'bytes=0-');
+  assert.equal(Buffer.compare(r.body, file), 0, 'slow lane: body byte-exact across the reconnect');
+  assert.ok(upstreamRequests.length >= 2, 'slow lane replaced by a new connection');
+  assert.ok(Number(/bytes=(\d+)-/.exec(upstreamRequests[1].headers.range)[1]) > 0, 'reconnect resumes where the slow lane stopped');
+  ra.closeReadAhead(slow.id);
+
+  upstreamRequests = [];
+  laneDelays = [Infinity, 0];
+  const stalled = await ra.openReadAhead('https://cdn.example/stalled-lane.mp4', 1440);
+  r = await get(stalled.src, 'bytes=0-');
+  assert.equal(Buffer.compare(r.body, file), 0, 'stalled lane: body byte-exact across the reconnect');
+  assert.equal(upstreamRequests.length, 2, 'stalled lane replaced exactly once');
+  ra.closeReadAhead(stalled.id);
+  laneDelays = [];
+
   // Dead token: the CDN's 403 reaches the player (re-extract), no retry storm.
   upstreamRequests = [];
   upstreamStatus = 403;
@@ -164,6 +191,6 @@ function get(url, range) {
   const tmpAfter = fs.readdirSync(os.tmpdir()).filter((f) => f.startsWith('pantoufa-ra-'));
   assert.ok(tmpAfter.length <= Math.max(0, tmpBefore.length - 1), `temp files removed (${tmpBefore.length} → ${tmpAfter.length})`);
 
-  console.log('PASS read-ahead proxy: byte-exact ranges, cache hits, suffix/416, seek re-aim, dead-token passthrough, cleanup, stale-file sweep');
+  console.log('PASS read-ahead proxy: byte-exact ranges, cache hits, suffix/416, seek re-aim, dead-token passthrough, slow/stalled lane re-roll, cleanup, stale-file sweep');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

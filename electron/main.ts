@@ -43,7 +43,7 @@ process.on("warning", (warning: { name?: string; message?: string }) => {
 
 import { autoUpdater } from "electron-updater";
 import { enqueue, tryFastPathRequest, cancelBackgroundJobs, setProviderProxyResolver, type ScrapeJob } from "./scraper/host";
-import { resetEdgeTunnel, startEdgeTunnel } from "./edgeTunnel";
+import { laneBest, resetEdgeTunnel, startEdgeTunnel } from "./edgeTunnel";
 import {
   COLLECT_VID3RB_SOURCES_AFTER,
   EXTRACT_A3RB_RENDERED,
@@ -4713,6 +4713,12 @@ app.whenReady().then(() => {
       r.msg.on("error", finish);
     });
     const hostOf = (u: string) => { try { return new URL(u).host; } catch { return ""; } };
+    // One probe is one TCP connection, and this ISP gives each connection a
+    // random route (0.4-19.7 MB/s to the same server at once, 2026-12-11). The
+    // tunnel retires slow lanes and the read-ahead re-rolls them, so what
+    // playback actually gets is closer to the best lane seen to the host.
+    const withBestLane = (kbps: number, host: string) =>
+      Math.max(kbps, Math.round(laneBest(host.replace(/:\d+$/, "")) / 1024));
     try {
       const url = new URL(String(opts?.url || ""));
       if (!/^https?:$/.test(url.protocol)) return empty;
@@ -4735,7 +4741,8 @@ app.whenReady().then(() => {
         const range = /\/(\d+)\s*$/.exec(first.header("content-range"));
         const totalBytes = range ? Number(range[1]) : first.status === 200 ? Number(first.header("content-length") || 0) : 0;
         const { bytes, ms, kbps } = await readRate(first, 4_000_000);
-        return { ok: true, kbps, needKbps: 0, bytes, ms, host: hostOf(first.finalUrl), status: first.status, totalBytes };
+        const host = hostOf(first.finalUrl);
+        return { ok: true, kbps: withBestLane(kbps, host), needKbps: 0, bytes, ms, host, status: first.status, totalBytes };
       }
       // HLS: master → lowest variant (ABR can always fall back to it) → a
       // media segment a few in (the first is often tiny).
@@ -4774,7 +4781,8 @@ app.whenReady().then(() => {
       if (!needKbps && total > 0 && durs[segIdx] > 0) needKbps = Math.round(total / 1024 / durs[segIdx]);
       // A segment that answered but delivered nothing in the window is a
       // stream that can't play: ok with zero rate, not "unknown".
-      return { ok: true, kbps, needKbps, bytes, ms, host: hostOf(seg.finalUrl), status: seg.status };
+      const segHost = hostOf(seg.finalUrl);
+      return { ok: true, kbps: withBestLane(kbps, segHost), needKbps, bytes, ms, host: segHost, status: seg.status };
     } catch {
       return empty;
     }

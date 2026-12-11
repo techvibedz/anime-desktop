@@ -48,6 +48,55 @@ vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { target: ts.Sc
   });
   assert.match(reply, /^HTTP\/1\.1 200/);
   echo.close();
-  console.log('PASS edge tunnel: hedged connect past black-holed edge, good-edge memory, Cloudflare detection, CONNECT piping');
+
+  // Slow-lane retirement. A server answers each 'GET <ms>' with 1MB paced
+  // over <ms>. A fast lane sets the host's best; a later lane far slower than
+  // it is closed at the NEXT request (not mid-response), so the client resends
+  // on a fresh connection.
+  const pacer = net.createServer((s) => {
+    s.on('data', (d) => {
+      const m = /GET (\d+)/.exec(String(d));
+      if (!m) return;
+      const ms = Number(m[1]);
+      const parts = 16, size = 64 * 1024;
+      for (let i = 0; i < parts; i++) setTimeout(() => { if (!s.destroyed) s.write(Buffer.alloc(size, 1)); }, (ms / parts) * (i + 1));
+    });
+    s.on('error', () => {});
+  });
+  await new Promise((r) => pacer.listen(0, '127.0.0.1', r));
+  const pport = pacer.address().port;
+  const openTunnel = () => new Promise((resolve, reject) => {
+    const c = net.connect(tunnelPort, '127.0.0.1', () => c.write(`CONNECT 127.0.0.1:${pport} HTTP/1.1\r\n\r\n`));
+    c.once('data', (d) => (/^HTTP\/1\.1 200/.test(String(d)) ? resolve(c) : reject(new Error(String(d)))));
+    c.on('error', () => {});
+  });
+  const fetchOver = (c, ms) => new Promise((resolve) => {
+    let got = 0;
+    const on = (d) => { got += d.length; if (got >= 1024 * 1024) { c.off('data', on); resolve(got); } };
+    c.on('data', on);
+    c.write(`GET ${ms} `.padEnd(200, 'x')); // a request-sized TLS record
+  });
+  const closedOnNext = async (c) => {
+    await new Promise((r) => setTimeout(r, 5)); // back-to-back, like a browser
+    const closed = new Promise((r) => { c.once('close', () => r(true)); setTimeout(() => r(false), 800); });
+    c.write('GET 100 '.padEnd(200, 'x'));
+    return closed;
+  };
+  assert.equal(typeof tunnel.laneIsSlow, 'function');
+  const fast = await openTunnel();
+  await fetchOver(fast, 500);   // ~2MB/s
+  assert.equal(await closedOnNext(fast), false, 'a fast lane is kept');
+  fast.destroy();
+  const slowLane = await openTunnel();
+  await fetchOver(slowLane, 3000); // ~350KB/s, far below the best lane
+  // Flow-control-sized writes (HTTP/2 WINDOW_UPDATE) never retire mid-response.
+  slowLane.write('x'.repeat(40));
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(slowLane.destroyed, false, 'small control writes pass through');
+  assert.equal(await closedOnNext(slowLane), true, 'a slow lane is retired at the next request');
+  assert.ok(tunnel.laneBest('127.0.0.1') > 1.5 * 1048576, 'best lane remembered');
+  pacer.close();
+  echo.close();
+  console.log('PASS edge tunnel: hedged connect past black-holed edge, good-edge memory, Cloudflare detection, CONNECT piping, slow-lane retirement at request boundaries');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
