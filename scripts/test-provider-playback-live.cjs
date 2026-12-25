@@ -81,7 +81,7 @@ app.whenReady().then(async () => {
       if (!resolved?.url) {
         throw Error('direct extraction returned null');
       }
-      const probe = await invoke('pantoufa:probe-media',{url:resolved.url,iframeUrl:server.iframeUrl,hls:resolved.type==='hls'});
+      const probe = resolved.url.startsWith('pantoufa-video:') ? {ok:true,status:'local'} : await invoke('pantoufa:probe-media',{url:resolved.url,iframeUrl:server.iframeUrl,hls:resolved.type==='hls'});
       console.log('Probe', selector, probe.ok, probe.status, resolved.type, new URL(resolved.url).hostname);
       await invoke('pantoufa:set-video-referer', server.iframeUrl);
       win.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`);

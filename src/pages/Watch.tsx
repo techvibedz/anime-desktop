@@ -1706,18 +1706,26 @@ export function WatchPage() {
     const maybeStartPlayback = () => {
       if (startupReleased || userPausedRef.current || partyHoldPlaybackRef.current) return;
       let end = 0;
+      let position = v.currentTime;
       try {
         for (let i = 0; i < v.buffered.length; i++) {
-          if (v.buffered.start(i) <= v.currentTime + 0.1 && v.buffered.end(i) > v.currentTime) {
+          const start = v.buffered.start(i);
+          // Some HLS tracks begin at a positive timestamp (e.g. 125ms).
+          // Only bridge a small initial gap, never a resume point or user seek.
+          if (i === 0 && position === 0 && !v.seeking && start > 0 && start <= 0.5) position = start;
+          if (start <= position + 0.1 && v.buffered.end(i) > position) {
             end = v.buffered.end(i);
             break;
           }
         }
       } catch {}
-      const ahead = bufferAheadSeconds(v.currentTime, end) || 0;
+      const ahead = bufferAheadSeconds(position, end) || 0;
       const fullyBuffered = Number.isFinite(v.duration) && v.duration > 0 && end >= v.duration - 0.1;
       const nativeReady = resolvedType !== "hls" && v.readyState >= 3 && ahead > 0;
       if (!nativeReady && ahead < STREAM_BUFFER_POLICY.minBufferForPlaybackSeconds && !fullyBuffered) return;
+      if (position > 0 && v.currentTime === 0 && !v.seeking) {
+        try { v.currentTime = position; } catch { return; }
+      }
       startupReleased = true;
       v.play().catch(() => { startupReleased = false; });
     };

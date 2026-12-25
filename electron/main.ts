@@ -651,8 +651,10 @@ async function fetchMegaRange(stream: MegaStream, start: number, end: number, ou
   }
 }
 
-const MEGA_FIRST_WINDOW = 1024 * 1024;
-const MEGA_STEADY_WINDOW = 4 * 1024 * 1024;
+// Deliver a playable prefix sooner on slow transfers. Each range is buffered
+// before it reaches Chromium, including the first request after a seek.
+const MEGA_FIRST_WINDOW = 384 * 1024;
+const MEGA_STEADY_WINDOW = 2 * 1024 * 1024;
 
 async function serveMegaStream(request: Request, reqUrl: URL): Promise<Response> {
   const cors = {
@@ -719,7 +721,8 @@ async function serveMegaStream(request: Request, reqUrl: URL): Promise<Response>
         controller.close();
         return;
       }
-      const windowEnd = Math.min(end, pos + MEGA_STEADY_WINDOW - 1);
+      const windowSize = pos - start < 2 * 1024 * 1024 ? 768 * 1024 : MEGA_STEADY_WINDOW;
+      const windowEnd = Math.min(end, pos + windowSize - 1);
       try {
         const chunk = await fetchMegaRange(stream, pos, windowEnd, abort.signal);
         if (cancelled) return;
