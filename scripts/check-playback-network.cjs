@@ -123,7 +123,7 @@ const quiet = { info() {}, warn() {}, log() {} };
   // Real proxy decoding must preserve signed queries, raw paths and seek ranges.
   let handler;
   const requests = [];
-  const proxy = { URL, URLSearchParams, Headers, Response, AbortController, AbortSignal,
+  const proxy = { ...require("./check-media-probe.cjs"), URL, URLSearchParams, Headers, Response, AbortController, AbortSignal,
     VIDEO_PROTOCOL: 'pantoufa-video', REF_PARAM: '__pantoufa_ref', PLAYBACK_UA: 'test',
     mainWindow: null, inFlightProxyTargets: new Set(), console: quiet,
     setTimeout: (fn, ms) => setTimeout(fn, ms).unref(), clearTimeout,

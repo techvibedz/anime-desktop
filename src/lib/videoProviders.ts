@@ -103,7 +103,7 @@ export const PROVIDER_POLICIES: Record<string, ProviderPolicy> = {
   streamruby: { patterns: ["rubyvidhub", "streamruby", "rubystm", "ruby"], rank: 7, resolution: "directThenIframe", failureMode: "failed", supported: true },
   doodstream: { patterns: ["doodstream", "dood\\.", "dsvplay", "d-s\\.io", "vidply", "ds2play", "ds2video", "d0o0d", "do0od", "all3do", "doply", "playmogo"], rank: 5, resolution: "directThenIframe", failureMode: "failed", supported: true },
   uqload: { patterns: ["uqload", "savefiles\\.com"], rank: 8, resolution: "directThenIframe", failureMode: "failed", supported: true },
-  mixdrop: { patterns: ["mixdrop", "mxdrop", "mixdrp"], rank: 6, resolution: "directThenIframe", failureMode: "failed", supported: true, downloadable: true },
+  mixdrop: { patterns: ["mixdrop", "mxdrop", "mixdrp", "mdbekjwqa", "mdy48tn97"], rank: 6, resolution: "directThenIframe", failureMode: "failed", supported: true, downloadable: true },
   okru: { patterns: ["ok\\.ru", "odnoklassniki"], rank: 6, resolution: "directThenIframe", failureMode: "failed", supported: true, adaptive: true },
   videas: { patterns: ["app\\.videas\\.fr"], rank: 3, resolution: "directThenIframe", failureMode: "failed", supported: true },
   videa: { patterns: ["videa\\.", "vidvaita", "vidit", "videakid"], rank: 3, resolution: "directThenIframe", failureMode: "failed", supported: true },
@@ -369,12 +369,14 @@ export function serverFailureKey(server: { provider: string; iframeUrl: string }
 // Skipping the active URL matters when a failure arrives without a mark (the
 // offline <video> error path sets "failed" but marks nothing): without the
 // skip the walk re-selects the same row every lap.
-export function pickNextServer<T extends { provider: string; iframeUrl: string }>(
+export function pickNextServer<T extends { provider: string; iframeUrl: string; videoUrl?: string }>(
   servers: readonly T[],
   brokenKeys: ReadonlySet<string>,
   activeUrl: string | null,
 ): number {
-  return servers.findIndex((s) => !brokenKeys.has(serverFailureKey(s)) && s.iframeUrl !== activeUrl);
+  const eligible = (s: T) => !brokenKeys.has(serverFailureKey(s)) && s.iframeUrl !== activeUrl;
+  const ready = servers.findIndex((s) => !!s.videoUrl && eligible(s));
+  return ready >= 0 ? ready : servers.findIndex(eligible);
 }
 
 // Auto-switch backoff: the wait doubles per consecutive failed server

@@ -45,7 +45,7 @@ declare global {
         iframeUrl: string,
         opts?: { background?: boolean },
       ) => Promise<{ url: string; type: "hls" | "mp4"; subtitles?: { url: string; label?: string; lang?: string }[]; denied?: boolean } | null>;
-      probeMedia: (url: string, iframeUrl?: string) => Promise<{ ok: boolean; status: number }>;
+      probeMedia: (url: string, iframeUrl?: string, hls?: boolean) => Promise<{ ok: boolean; status: number }>;
       measureMedia?: (url: string, iframeUrl?: string, maxMs?: number) => Promise<{ ok: boolean; kbps: number; needKbps: number; bytes: number; ms: number; host: string; status: number; totalBytes?: number }>;
       cancelBackgroundScrapes: () => Promise<{ cancelled: number }>;
       readAheadOpen?: (url: string, runtimeSec?: number) => Promise<{ src: string; id: string } | null>;

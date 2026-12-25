@@ -56,6 +56,9 @@ const servers = [
   { provider: 'anime4upcdn', iframeUrl: 'https://anime4up-s2.example/mal/1/2/sub/' },
 ];
 const broken = new Set([serverFailureKey(servers[0])]);
+const warmed = servers.map((s, i) => i === 2 ? { ...s, videoUrl: 'https://cdn.example/file.mp4' } : s);
+assert.equal(pickNextServer(warmed, broken, null), 2, 'ready stream precedes an unresolved embed');
+assert.equal(pickNextServer(warmed, broken, warmed[2].iframeUrl), 1, 'ready active stream is skipped');
 assert.equal(pickNextServer(servers, broken, null), 1, 'first non-broken server is picked');
 assert.equal(pickNextServer(servers, broken, servers[1].iframeUrl), 2, 'current server is skipped even when unmarked (offline-failure case)');
 assert.equal(pickNextServer(servers, new Set(servers.map((s) => serverFailureKey(s))), null), -1, 'all broken → no candidate, walk stops');

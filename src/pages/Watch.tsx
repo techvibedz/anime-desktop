@@ -1202,6 +1202,16 @@ export function WatchPage() {
     if (autoStart && !userActivated && activeIdx !== null) activateServer(activeIdx);
   }, [autoStart, userActivated, activeIdx, activateServer]);
 
+  function hasNativeAlternative() {
+    const current = activeServerUrlRef.current;
+    if (!current || current === manualPickUrlRef.current) return false;
+    const list = sortedServersRef.current;
+    const active = list.find(s => s.iframeUrl === current);
+    return list.some(s => s.videoUrl && s.iframeUrl !== current &&
+      (!active || serverFailureKey(s) !== serverFailureKey(active)) &&
+      !brokenIdsRef.current.has(serverFailureKey(s)));
+  }
+
   const advanceToNext = useCallback(() => {
     const list = sortedServersRef.current;
     // The failure belongs to the server the resolve effect actually selected
@@ -1460,6 +1470,10 @@ export function WatchPage() {
               await new Promise((res) => setTimeout(res, 800));
               continue;
             }
+            if (r.data.type === "iframe" && hasNativeAlternative()) {
+              advanceToNext();
+              return;
+            }
             console.info(`[player] ${srv.provider}: ${r.data.type} → ${r.data.videoUrl}`);
             setResolved({
               url: r.data.videoUrl,
@@ -1594,13 +1608,12 @@ export function WatchPage() {
     const budget = midWatch ? MAX_REEXTRACTS_MIDWATCH : MAX_REEXTRACTS_BEFORE_FALLBACK;
 
     if (reextractCount.current > budget) {
+      const shouldAdvance = midWatch || !embed || hasNativeAlternative();
       console.warn(
-        `[player] ${reason}: re-extract budget exhausted (${reextractCount.current})${midWatch ? " — switching server" : ", falling back to iframe"}`,
+        `[player] ${reason}: re-extract budget exhausted (${reextractCount.current})${shouldAdvance ? " — switching server" : ", falling back to iframe"}`,
       );
-      // Mid-watch, swapping the whole player for an embed (or leaving a dead
-      // frame) is worse than moving to the next server — advance instead. A
-      // player that never started still gets the embed so the user sees video.
-      if (midWatch || !embed) {
+      // Keep manual startup choices eligible for the embed fallback.
+      if (shouldAdvance) {
         advanceToNext();
       } else {
         setFallbackReload((n) => n + 1);

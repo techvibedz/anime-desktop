@@ -18,8 +18,12 @@ async function main() {
   }
   if (createHash('sha256').update(fs.readFileSync(zip)).digest('hex') !== hash) throw Error('WebView2 SDK integrity check failed');
   const sdk = path.join(cache, 'sdk');
-  const quote = value => `'${value.replace(/'/g, "''")}'`;
-  if (!fs.existsSync(path.join(sdk, 'LICENSE.txt'))) execFileSync('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath ${quote(zip)} -DestinationPath ${quote(sdk)} -Force`], { windowsHide: true });
+  // Use the Windows inbox tar so extraction doesn't depend on the runner's PowerShell modules.
+  if (!fs.existsSync(path.join(sdk, 'lib/net462/Microsoft.Web.WebView2.Core.dll')) ||
+      !fs.existsSync(path.join(sdk, 'runtimes/win-x64/native/WebView2Loader.dll'))) {
+    fs.mkdirSync(sdk, { recursive: true });
+    execFileSync('tar.exe', ['-xf', zip, '-C', sdk], { windowsHide: true });
+  }
   const out = path.resolve('build/provider-browser');
   fs.mkdirSync(out, { recursive: true });
   for (const file of ['Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll']) fs.copyFileSync(path.join(sdk, 'lib/net462', file), path.join(out, file));

@@ -45,8 +45,7 @@ async function main() {
   const goBin = path.join(goRoot, 'bin', process.platform === 'win32' ? 'go.exe' : 'go');
   if (!fs.existsSync(goBin)) {
     if (process.platform === 'win32') {
-      const quote = (v) => `'${v.replace(/'/g, "''")}'`;
-      execFileSync('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath ${quote(archivePath)} -DestinationPath ${quote(cache)} -Force`], { windowsHide: true, stdio: 'inherit' });
+      execFileSync('tar.exe', ['-xf', archivePath, '-C', cache], { windowsHide: true });
     } else {
       execFileSync('tar', ['-xzf', archivePath, '-C', cache], { stdio: 'inherit' });
     }

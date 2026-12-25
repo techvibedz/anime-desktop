@@ -10,7 +10,7 @@ function find(n) { if (ts.isFunctionDeclaration(n) && NAMES.includes(n.name?.tex
 find(ast); for (const name of NAMES) assert.ok(decls[name], name);
 const declaration={getText:()=>NAMES.map((name)=>decls[name].getText(ast)).join(String.fromCharCode(10))};
 const calls=[];
-const context={URL,AbortSignal,console,setTimeout,clearTimeout,PLAYBACK_UA:'test',allowHost:()=>{},
+const context={...require("./check-media-probe.cjs"),URL,AbortSignal,console,setTimeout,clearTimeout,PLAYBACK_UA:'test',allowHost:()=>{},
   extractMixdrop:async()=>null,extractXfs:async()=>null,extractPackedNode:async()=>null,
   session:{defaultSession:{fetch:async(url,init)=>{
     if(init.headers['X-Inertia']==='true') {
@@ -36,6 +36,7 @@ vm.runInNewContext(ts.transpileModule(declaration.getText(ast)+'\nglobalThis.ext
   context.session.defaultSession.fetch=async(_url,init)=>init.headers['X-Inertia']==='true'
     ? Response.json({props:{streams:{data:[{label:'1080p',mirrors:[{driver:'mp4upload',link:'//mp4upload.com/deleted'},{driver:'mixdrop',link:'//mixdrop.ag/e/x'},{driver:'voe',link:'//voe.sx/e/alive'}]}]}}})
     : new Response('<script data-page="app">{"version":"live","component":"Iframe"}</script>');
+  context.fetch=async(url)=>new Response(url.endsWith('.m3u8')?'#EXTM3U\n#EXTINF:6,\nsegment.ts':'data');
   context.extractViaHtml=async(url)=>({url:'https://cdn.voe.example/master.m3u8',type:'hls',from:url});
   assert.equal((await context.extractShare4max('https://share4max.com/iframe/example')).from,'https://voe.sx/e/alive','voe mirror plays when mp4upload files are gone');
   context.extractViaHtml=async()=>({url:'',type:'mp4',denied:true});

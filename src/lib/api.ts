@@ -1364,9 +1364,9 @@ export function fetchCompleteVideoServers(
     // URL (non-HTTP) keeps the URL. Kept nested so the mobile
     // check-server-discovery harness — which only extracts this function —
     // still resolves it.
-    const isReachableMedia = async (videoUrl: string, iframeUrl?: string): Promise<boolean> => {
+    const isReachableMedia = async (videoUrl: string, iframeUrl?: string, hls = false): Promise<boolean> => {
       if (videoUrl.startsWith("pantoufa-video:")) return true;
-      const probe = await window.pantoufa.probeMedia?.(videoUrl, iframeUrl).catch(() => null);
+      const probe = await window.pantoufa.probeMedia?.(videoUrl, iframeUrl, hls).catch(() => null);
       return !probe || probe.ok;
     };
     const primaryIsUp4 = isUp4Url(episodeUrl);
@@ -1460,6 +1460,28 @@ export function fetchCompleteVideoServers(
     let lastCandidateSignature = "";
     let primaryResult: CompleteVideoServersPayload | null = null;
     let resolvedTitle = initialTitle;
+    // Share in-flight work only within this discovery. A refresh starts fresh.
+    const checks = new Map<string, Promise<Extract<ResolvePayload, { success: true }> | null>>();
+    const checkOnce = (server: VideoServer) => {
+      const key = server.provider + "|" + server.iframeUrl;
+      const existing = checks.get(key);
+      if (existing) return existing;
+      const check = (async () => {
+        const result = await withTimeout(
+          resolveVideo(server.iframeUrl, server.provider, { fresh: !!options.force, background: true }),
+          25_000, { success: false, error: "Timed out" } as ResolvePayload,
+        ).catch(() => null);
+        if (!result?.success || result.data.type === "iframe" || !validateMediaUrl(result.data.videoUrl, server.provider)) return null;
+        if (!await isReachableMedia(result.data.videoUrl, server.iframeUrl, result.data.type === "hls")) {
+          invalidateResolveCache(server.iframeUrl);
+          recordUnresponsive(server.iframeUrl);
+          return null;
+        }
+        return result;
+      })();
+      checks.set(key, check);
+      return check;
+    };
     const warming = new Set<string>();
     const metadata = () => primaryResult;
     const emitCandidates = (fallback?: CompleteVideoServersPayload | null) => {
@@ -1472,19 +1494,8 @@ export function fetchCompleteVideoServers(
       for (const server of selectWarmupServers(servers)) {
         if (warming.has(server.iframeUrl)) continue;
         warming.add(server.iframeUrl);
-        void resolveVideo(server.iframeUrl, server.provider, { fresh: !!options.force, background: true }).then(async (result) => {
-          if (!result.success || result.data.type === "iframe" || !validateMediaUrl(result.data.videoUrl, server.provider)) return;
-          // Warm URLs are speculative: don't surface a dead token as playable.
-          // Evict the cached resolve so a Play click re-extracts instead of
-          // replaying the dead URL for the rest of the 90s TTL.
-          if (!(await isReachableMedia(result.data.videoUrl, server.iframeUrl))) {
-            invalidateResolveCache(server.iframeUrl);
-            // A resolved stream that won't even answer a 2-byte Range probe
-            // in 8s (vid3rb's crawling file box did exactly this) must not
-            // stay top-ranked as "unmeasured": rank it last, keep it listed.
-            recordUnresponsive(server.iframeUrl);
-            return;
-          }
+        void checkOnce(server).then((result) => {
+          if (!result) return;
           options.onPartial?.(completePayload([{ ...server, videoUrl: result.data.videoUrl }], {
             animeTitle: resolvedTitle, animeHref: options.animeHref || "", episodeTitle: base?.data.episodeTitle || "",
           }));
@@ -1596,16 +1607,8 @@ export function fetchCompleteVideoServers(
     const playable = new Map<string, VideoServer>();
     let lastPlayableSignature = "";
     const resolveOne = async (server: VideoServer) => {
-      const result = await withTimeout(
-        resolveVideo(server.iframeUrl, server.provider, { fresh: !!options.force && !warming.has(server.iframeUrl), background: true }),
-        25_000,
-        { success: false, error: "Timed out" } as ResolvePayload,
-      ).catch(() => null);
-      if (!result?.success || result.data.type === "iframe" || !validateMediaUrl(result.data.videoUrl, server.provider)) return;
-      if (!(await isReachableMedia(result.data.videoUrl, server.iframeUrl))) {
-        invalidateResolveCache(server.iframeUrl);
-        return;
-      }
+      const result = await checkOnce(server);
+      if (!result) return;
       playable.set(server.iframeUrl, { ...server, videoUrl: result.data.videoUrl });
       const ready = selectServerCandidates(candidates).flatMap((candidate) => {
         const hit = playable.get(candidate.iframeUrl);

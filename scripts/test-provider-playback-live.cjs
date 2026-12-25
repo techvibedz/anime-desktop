@@ -16,7 +16,7 @@ const ast = ts.createSourceFile('Watch.tsx', watch, ts.ScriptTarget.Latest, true
 const proxifySource = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'proxify').getText(ast);
 let wiringEffect;
 function findWiring(node) {
-  if (ts.isCallExpression(node) && node.expression.getText(ast) === 'useEffect' && node.arguments[1]?.getText(ast) === '[resolvedUrl, resolvedType, resolvedEmbed, advanceToNext, stepDownQuality]') wiringEffect = node.getText(ast);
+  if (ts.isCallExpression(node) && node.expression.getText(ast) === 'useEffect' && node.arguments[1]?.getText(ast) === '[resolvedUrl, resolvedType, resolvedEmbed, advanceToNext, stepDownQuality, activateServer]') wiringEffect = node.getText(ast);
   ts.forEachChild(node, findWiring);
 }
 findWiring(ast);
@@ -43,8 +43,9 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(app.getPath('temp'), 'pantoufa-e2e/desktop-live-servers.json'), JSON.stringify({ servers }, null, 2));
   console.log('DISCOVERED', JSON.stringify(servers.map(s => ({ name:s.name, provider:s.provider, iframeUrl:s.iframeUrl }))));
   let failed = 0;
-  for (const provider of (process.env.PANTOUFA_PROVIDERS?.split(',') || ['share4max', 'vk', 'streamwish', 'videa', 'videas', 'mega', 'vikingfile'])) {
-    const server = servers.find(s => s.provider === provider);
+  for (const selector of (process.env.PANTOUFA_PROVIDERS?.split(',') || ['share4max', 'vk', 'streamwish', 'videa', 'videas', 'mega', 'vikingfile'])) {
+    const [provider, host] = selector.split('@');
+    const server = servers.find(s => s.provider === provider && (!host || new URL(s.iframeUrl).hostname === host));
     if (!server) { console.error('FAIL no live example', provider); failed++; continue; }
     const win = new BrowserWindow({ show:false, width:960, height:540, webPreferences:{ sandbox:false, backgroundThrottling:false, autoplayPolicy:'no-user-gesture-required' } });
     win.webContents.on('console-message',(_event,level,message)=>console.log('PLAYER-CONSOLE',provider,message));
@@ -53,6 +54,8 @@ app.whenReady().then(async () => {
       if (!resolved?.url) {
         throw Error('direct extraction returned null');
       }
+      const probe = await invoke('pantoufa:probe-media',{url:resolved.url,iframeUrl:server.iframeUrl,hls:resolved.type==='hls'});
+      console.log('Probe', selector, probe.ok, probe.status, resolved.type, new URL(resolved.url).hostname);
       await invoke('pantoufa:set-video-referer', server.iframeUrl);
       win.webContents.setUserAgent(`Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome} Safari/537.36`);
       const playerHtml=path.join(app.getPath('temp'),'pantoufa-e2e/provider-player.html');
@@ -63,7 +66,7 @@ app.whenReady().then(async () => {
       win.webContents.debugger.attach('1.3');
       const evaluate=async expression=>{
         const r=await Promise.race([win.webContents.debugger.sendCommand('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true}),pause(10000).then(()=>{throw Error('renderer evaluation timeout '+expression.slice(0,50));})]);
-        if(r.exceptionDetails)throw Error(r.exceptionDetails.text);return r.result?.value;
+        if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);return r.result?.value;
       };
       await evaluate(fs.readFileSync(path.join(__dirname, '../node_modules/hls.js/dist/hls.min.js'), 'utf8')+'\n;true;');
       console.log('PLAYER-LIBRARY',provider);
@@ -77,10 +80,11 @@ app.whenReady().then(async () => {
           on(event,listener,context){if(event===OriginalHls.Events.ERROR)window.testPlaybackError=listener;return super.on(event,listener,context);}
         };
         const resolvedUrl=${JSON.stringify(resolved.url)},resolvedType=${JSON.stringify(resolved.type)},resolvedEmbed=${JSON.stringify(server.iframeUrl)};
+        const activeServerUrlRef={current:resolvedEmbed},sortedServersRef={current:[]},manualPickUrlRef={current:null},speedSwitchesRef={current:0},brokenIdsRef={current:new Set()};
         const videoRef={current:video},hlsRef={current:null},userAudioIntentRef={current:{muted:true,volume:1}},reextractUsedRef={current:false},hasPlayedRef={current:false},userPausedRef={current:false},partyHoldPlaybackRef={current:false},transportFallbackRef={current:null},stepDownSeekRef={current:0},autoSwitchCountRef={current:0},recoveryRoundRef={current:0};
-        let lastBandwidthEstimate=0;const STALL_THRESHOLD_MS=15000;
+        let lastBandwidthEstimate=0;const STALL_THRESHOLD_MS=15000,SLOW_LINK_GRACE_MS=5000;
         window.testRecoveries=[];
-        const advanceToNext=()=>window.testRecoveries.push('advance'),stepDownQuality=()=>false,triggerReextract=reason=>window.testRecoveries.push(reason);
+        const activateServer=()=>{},advanceToNext=()=>window.testRecoveries.push('advance'),stepDownQuality=()=>false,triggerReextract=reason=>window.testRecoveries.push(reason);
         const useEffect=fn=>{window.testCleanup=fn();};
         ${playerWiring}
         window.testHls=hlsRef.current;

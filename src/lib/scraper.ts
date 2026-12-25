@@ -197,7 +197,7 @@ function classifyProvider(url: string, name = ""): string {
   if (/rubyvidhub|streamruby|rubystm|ruby/.test(u)) return "streamruby";
   if (/doodstream|dood\.|dsvplay|d-s\.io|vidply|ds2play|ds2video|d0o0d|do0od|all3do|doply|playmogo/.test(u)) return "doodstream";
   if (/uqload|savefiles\.com/.test(u)) return "uqload";
-  if (/mixdrop|mxdrop|mixdrp/.test(u)) return "mixdrop";
+  if (/mixdrop|mxdrop|mixdrp|mdbekjwqa|mdy48tn97/.test(u)) return "mixdrop";
   if (/ok\.ru|odnoklassniki/.test(u)) return "okru";
   if (/app\.videas\.fr/.test(u)) return "videas";
   if (/videa\.|vidvaita|vidit|videakid/.test(u)) return "videa";

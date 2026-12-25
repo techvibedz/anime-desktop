@@ -4,6 +4,7 @@
 // exposed in preload.ts, which forwards to the IPC handler here.
 
 import { app, BrowserWindow, ipcMain, net, Notification, powerMonitor, protocol, safeStorage, session, shell } from "electron";
+import { probeStream, mediaResponse } from "./mediaProbe";
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -258,7 +259,10 @@ function providerRefererForHost(host: string): { referer: string; origin: string
   if (/streamwish|hgcloud|wishfast|wishembed|jwembed|hlswish|vibuxer|audinifer|masukestin|hanerix/.test(host)) return { referer: "https://streamwish.to/", origin: "https://streamwish.to" };
   if (/voe\./.test(host)) return { referer: "https://voe.sx/", origin: "https://voe.sx" };
   if (/dood/.test(host)) return { referer: "https://dood.li/", origin: "https://dood.li" };
-  if (/uqload/.test(host)) return { referer: "https://uqload.io/", origin: "https://uqload.io" };
+  if (/(^|\.)uqload\.[a-z]+$/i.test(host)) {
+    const origin = "https://" + host.split(".").slice(-2).join(".");
+    return { referer: origin + "/", origin };
+  }
   if (/share4max|megamax/.test(host)) return { referer: "https://share4max.com/", origin: "https://share4max.com" };
   if (/videa|vidvaita|vidit/.test(host)) return { referer: "https://videa.hu/", origin: "https://videa.hu" };
   // streamruby's media CDN (*.streamruby.net) tarpits a streamruby.com Referer
@@ -1600,18 +1604,14 @@ async function extractXfs(url: string, referer?: string): Promise<MirrorResult |
   }
 }
 
-async function probeMirrorMedia(url: string): Promise<boolean> {
-  const referer = /mp4upload/i.test(new URL(url).hostname) ? "https://www.mp4upload.com/" : undefined;
-  try {
-    const res = await fetch(url, {
-      headers: { "User-Agent": PLAYBACK_UA, Range: "bytes=0-1", ...(referer ? { Referer: referer } : {}) },
-      signal: AbortSignal.timeout(6000),
-    });
-    await res.body?.cancel().catch(() => {});
-    return res.ok || res.status === 206;
-  } catch {
-    return false;
-  }
+async function probeMirrorMedia(url: string, embed: string, hls: boolean): Promise<boolean> {
+  const ref = /mp4upload/i.test(new URL(url).hostname) ? "https://www.mp4upload.com/" : new URL(embed).origin + "/";
+  const result = await probeStream(url, (target, range, signal) => fetch(target, {
+    headers: { "User-Agent": PLAYBACK_UA, "Accept-Language": "en-US,en;q=0.9", Referer: ref,
+      ...(range ? { Range: range } : {}) },
+    signal,
+  }), 6000, hls);
+  return result.ok;
 }
 
 function withDeadline<T>(promise: Promise<T | null>, ms: number): Promise<T | null> {
@@ -1635,7 +1635,7 @@ async function resolveMegamaxMirror(url: string, driverRaw: string, referer: str
   // A mirror is only followed to the host its driver names.
   if (driver === "mp4upload") return /(^|\.)mp4upload\.com$/.test(host) ? extractMp4upload(url) : null;
   if (driver === "voe") return /voe\./.test(host) ? extractViaHtml(url, "share4max:voe") : null;
-  if (driver === "mixdrop" || /mixdrop|mxdrop|mixdrp/.test(host)) return extractMixdrop(url, referer);
+  if (driver === "mixdrop" || /mixdrop|mxdrop|mixdrp|mdbekjwqa|mdy48tn97/.test(host)) return extractMixdrop(url, referer);
   if (driver === "savefiles" || /(^|\.)savefiles\.com$|uqload/.test(host)) return extractXfs(url, referer);
   if (["earnvids", "lulustream", "streamwish", "filemoon"].includes(driver)) return extractPackedNode(url, referer);
   // byse (SPA) / Fileserve ("Video mod is disabled") have no static player.
@@ -1677,7 +1677,7 @@ async function extractShare4max(iframeUrl: string): Promise<{ url: string; type:
         // Only mirrors that answered count toward "every file was removed":
         // an unsupported host (byse) or a transient miss is not a deletion.
         if (resolved) { mirrors++; if (resolved.denied) removed++; }
-        if (!resolved?.url || !await probeMirrorMedia(resolved.url)) throw new Error("unplayable");
+        if (!resolved?.url || !await probeMirrorMedia(resolved.url, url, resolved.type === "hls")) throw new Error("unplayable");
         allowHost(resolved.url);
         return resolved as MirrorResult;
       })));
@@ -3084,6 +3084,16 @@ function mediaChunkRange(isLargeMedia: boolean, isHlsSegment: boolean, range: st
 }
 
 async function fetchVideoUpstream(target: string, init: Parameters<typeof session.defaultSession.fetch>[1], progressive = false) {
+  // The proxy marker is for Electron only. Node sends its headers straight
+  // to the CDN, so strip the marker and collapse case variants of the UA.
+  const headers = { ...init?.headers } as Record<string, string>;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "x-pantoufa-proxy") delete headers[key];
+    if (key.toLowerCase() === "user-agent" && key !== "User-Agent") {
+      headers["User-Agent"] ??= headers[key];
+      delete headers[key];
+    }
+  }
   if (progressive) {
     // Prefer Node's streaming transport, but do not pin playback to ISP DNS.
     // The timer bounds headers only; it must never abort a healthy video body.
@@ -3092,7 +3102,7 @@ async function fetchVideoUpstream(target: string, init: Parameters<typeof sessio
     try {
       init?.signal?.throwIfAborted();
       const response = await fetch(target, {
-        ...init,
+        ...init, headers,
         signal: init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal,
       } as RequestInit);
       if (response.status !== 401 && response.status !== 403) return response;
@@ -3110,7 +3120,7 @@ async function fetchVideoUpstream(target: string, init: Parameters<typeof sessio
     // Signed CDN URLs can be reachable through system DNS while Chromium's
     // resolver is reset or blocked. Keep the same headers, Range and abort.
     if (init?.signal?.aborted || !/net::ERR_(?:CONNECTION_|NAME_NOT_RESOLVED|DNS_|TIMED_OUT|INVALID_ARGUMENT|FAILED)/.test(String(error))) throw error;
-    return fetch(target, init as RequestInit);
+    return fetch(target, { ...init, headers } as RequestInit);
   }
 }
 
@@ -3145,8 +3155,9 @@ function registerVideoProxy() {
     if (/dood/.test(host)) {
       return { referer: "https://dood.li/", origin: "https://dood.li" };
     }
-    if (/uqload/.test(host)) {
-      return { referer: "https://uqload.io/", origin: "https://uqload.io" };
+    if (/(^|\.)uqload\.[a-z]+$/i.test(host)) {
+      const origin = "https://" + host.split(".").slice(-2).join(".");
+      return { referer: origin + "/", origin };
     }
     if (/share4max|megamax/.test(host)) {
       return { referer: "https://share4max.com/", origin: "https://share4max.com" };
@@ -3299,7 +3310,7 @@ function registerVideoProxy() {
         signal,
       }, progressive);
 
-      if (!upstream.ok) {
+      if (!upstream.ok || (method === "GET" && !mediaResponse(upstream))) {
         void upstream.body?.cancel().catch(() => {});
         throw new Error(`${strat.name} → ${upstream.status}`);
       }
@@ -4111,9 +4122,9 @@ app.whenReady().then(() => {
         } else if (/dood/.test(host)) {
           ref = "https://dood.li/";
           ori = "https://dood.li";
-        } else if (/uqload/.test(host)) {
-          ref = "https://uqload.io/";
-          ori = "https://uqload.io";
+        } else if (/(^|\.)uqload\.[a-z]+$/i.test(host)) {
+          ori = "https://" + host.split(".").slice(-2).join(".");
+          ref = ori + "/";
         } else if (/share4max|megamax/.test(host)) {
           ref = "https://share4max.com/";
           ori = "https://share4max.com";
@@ -4553,58 +4564,31 @@ app.whenReady().then(() => {
 
   ipcMain.handle("pantoufa:probe-media", async (
     _evt,
-    opts: { url: string; iframeUrl?: string } | string,
+    opts: { url: string; iframeUrl?: string; hls?: boolean } | string,
   ): Promise<{ ok: boolean; status: number }> => {
-    const rawUrl = typeof opts === "string" ? opts : opts?.url;
-    const iframeUrl = typeof opts === "string" ? "" : opts?.iframeUrl || "";
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const finish = (ok: boolean, status: number) => { clearTimeout(timer); return { ok, status }; };
-    try {
-      const url = new URL(String(rawUrl || ""));
-      if (url.protocol !== "http:" && url.protocol !== "https:") return finish(false, 0);
-      allowHost(url.toString());
-      // Same client fingerprint as the playback proxy and the extractors:
-      // several CDNs bind the signed URL to the UA that fetched the embed, and
-      // the session default UA carries an Electron token.
-      const ua = mainWindow?.webContents.getUserAgent() || PLAYBACK_UA;
-      const attempt = async (headers: Record<string, string>) => {
-        const res = await session.defaultSession.fetch(url.toString(), {
-          method: "GET",
-          // Accept-Language too: streamruby's token covers UA + language, and
-          // the proxy/extractors all send this exact value.
-          headers: { "User-Agent": ua, "Accept-Language": "en-US,en;q=0.9", ...headers },
-          signal: controller.signal,
-          redirect: "follow",
-        });
-        // Status/headers are all that's needed; cancelling the stream matters
-        // because a server that ignores Range would otherwise buffer the whole
-        // video into the main process. Fire-and-forget: a hung cancel must not
-        // hold the probe IPC open past the 8s abort.
-        void res.body?.cancel().catch(() => {});
-        return res;
+    const raw = typeof opts === "string" ? opts : opts?.url;
+    const embed = typeof opts === "string" ? "" : opts?.iframeUrl;
+    const hls = typeof opts !== "string" && !!opts?.hls;
+    let origin = "";
+    try { if (embed && /^https?:/.test(embed)) origin = new URL(embed).origin; } catch {}
+    return probeStream(raw, async (target, range, signal) => {
+      allowHost(target);
+      const host = new URL(target).hostname;
+      const canonical = providerRefererForHost(host);
+      const headers: Record<string, string> = {
+        "User-Agent": PLAYBACK_UA, "Accept-Language": "en-US,en;q=0.9", Accept: "*/*",
+        ...(range ? { Range: range } : {}),
       };
-      try {
-        const res = await attempt({ Range: "bytes=0-1", Accept: "*/*" });
-        if (res.ok || res.status === 206) return finish(true, res.status);
-      } catch {}
-      if (iframeUrl) {
-        try {
-          const origin = new URL(iframeUrl).origin;
-          const res = await attempt({
-            Range: "bytes=0-1",
-            Accept: "*/*",
-            Referer: `${origin}/`,
-            Origin: origin,
-            "X-Pantoufa-Proxy": "1",
-          });
-          if (res.ok || res.status === 206) return finish(true, res.status);
-        } catch {}
-      }
-      return finish(false, 0);
-    } catch {
-      return finish(false, 0);
-    }
+      const request = (extra: Record<string, string>) => fetchVideoUpstream(target, {
+        method: "GET", headers: { ...headers, ...extra }, signal, redirect: "follow", cache: "no-store",
+      }, range === "bytes=0-1");
+      // Start with the shared session's normal provider policy. Retry with
+      // the actual embed origin for rotating mirrors under the same deadline.
+      const first = await request(canonical ? { Referer: canonical.referer, Origin: canonical.origin } : {});
+      if (mediaResponse(first) || !origin || first.status === 429 || first.status === 404) return first;
+      void first.body?.cancel().catch(() => {});
+      return request({ Referer: origin + "/", Origin: origin, "X-Pantoufa-Proxy": "1" });
+    }, 8000, hls);
   });
 
   // Real download throughput of a resolved stream. Discovery only proves a
