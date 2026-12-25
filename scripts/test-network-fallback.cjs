@@ -47,10 +47,10 @@ function run(source, context) {
     ],
     ua: 'EdgeWebView2/1.0',
   };
-  const okProbe = (url) => ({ ok: true, status: 206, url, arrayBuffer: async () => new ArrayBuffer(2) });
+  const okProbe = (url) => Object.defineProperty(new Response(new Uint8Array(2), {status:206}), 'url', {value:url});
   const makePlayerContext = (opts = {}) => {
     const ctx = {
-      jobs: [], probes: [], hardBlocked: [], throttled: [],
+      ...require('./check-media-probe.cjs'), jobs: [], probes: [], hardBlocked: [], throttled: [],
       session: { defaultSession: { fetch: async (url, init) => {
         ctx.probes.push({ url, ua: init.headers['User-Agent'] });
         if (opts.dead && opts.dead(url, ctx)) throw new Error('edge tarpit');

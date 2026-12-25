@@ -61,6 +61,31 @@ const quiet = { info() {}, warn() {}, log() {} };
   run(functionSource(main, 'extractMp4upload') + '\nglobalThis.extractMp4upload=extractMp4upload;', removed);
   assert.equal((await removed.extractMp4upload('https://www.mp4upload.com/embed-deleted.html')).denied, true);
   assert.equal(pageFetches, 1); assert.equal(captures, 0);
+  removed.session.defaultSession.fetch = async () => new Response('<title>Video removed</title><a href="https://www.mp4upload.com/">Home</a>');
+  assert.equal((await removed.extractMp4upload('https://www.mp4upload.com/embed-removed.html')).denied, true);
+  removed.session.defaultSession.fetch = async () => new Response('<a href="https://www.mp4upload.com/">Home</a><script>player.src("https://s1.mp4upload.com/a.mp4?sig=q")</script>');
+  assert.equal((await removed.extractMp4upload('https://www.mp4upload.com/embed-live.html')).url, 'https://s1.mp4upload.com/a.mp4?sig=q');
+
+  let cancelled = false;
+  const edge = { URL, AbortSignal, ...require('./check-media-probe.cjs'),
+    session: { defaultSession: { fetch: async () => new Response(new ReadableStream({
+      start(c) { c.enqueue(new Uint8Array([1,2])); }, cancel() { cancelled = true; }
+    })) } } };
+  run(functionSource(main, 'probeVid3rbEdge') + '\nglobalThis.probe=probeVid3rbEdge;', edge);
+  assert.equal(await edge.probe('https://video.vid3rb.com/example', {}), 'https://video.vid3rb.com/example');
+  assert.ok(cancelled, 'range-ignoring server is cancelled after first chunk');
+
+  const up = {URL,console:quiet,PLAYBACK_UA:'test',up4ActiveMirror:'animee4up.com',
+    allowHost(){},awaitHostCooldown:async()=>{},fetchSourceViaWorkingEdge:async()=>null,
+    anime4upEdgeHosts:()=>[],parseAnime4upSubtitles:()=>[],anime4upStreamAlive:async()=> 'alive',
+    fetchViaSystemDns:async(url,headers)=>{
+      assert.equal(headers.Referer, 'https://animee4up.com/');
+      if(url.includes('S2/')) return '<a href="/Anime4up-S1/mal/3/9/sub/"></a><a href="/Anime4up-S4/mal/3/2/sub/"></a>';
+      assert.equal(url,'https://animee4up.com/Anime4up-S4/mal/3/2/sub/');
+      return 'let streamUrl = "https://cdn.example/watch";';
+    }};
+  run(functionSource(main,'parseAnime4upStreamUrl') + '\n' + functionSource(main,'extractAnime4upCdn') + '\nglobalThis.resolve=extractAnime4upCdn;',up);
+  assert.equal((await up.resolve('https://mirror.example/Anime4up-S2/mal/3/2/sub')).url,'https://cdn.example/watch');
   const resolver = { window: { pantoufa: { directExtract: async () => ({ url: '', type: 'mp4', denied: true }) } } };
   run(functionSource(read('src/lib/api.ts'), 'doResolveVideo') + '\nglobalThis.doResolveVideo=doResolveVideo;', resolver);
   assert.equal((await resolver.doResolveVideo('embed', 'mp4upload')).success, false, 'removed file advances instead of mounting a dead iframe');

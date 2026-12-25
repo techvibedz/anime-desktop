@@ -1460,6 +1460,12 @@ export function WatchPage() {
         try {
           const r = await resolveVideo(resolveUrl, srv.provider, { fresh: attempt > 1 });
           if (cancelled) return;
+          // Don't hold an automatic choice on an embed retry when another
+          // provider already has a native stream. Manual picks still retry.
+          if ((!r.success || r.data.type === "iframe") && hasNativeAlternative()) {
+            advanceToNext();
+            return;
+          }
           if (r.success && r.data?.videoUrl) {
             const gotDirect = r.data.type === "hls" || r.data.type === "mp4";
             // Expected a direct stream but got the iframe fallback → extraction
@@ -1469,10 +1475,6 @@ export function WatchPage() {
               invalidateResolveCache(resolveUrl);
               await new Promise((res) => setTimeout(res, 800));
               continue;
-            }
-            if (r.data.type === "iframe" && hasNativeAlternative()) {
-              advanceToNext();
-              return;
             }
             console.info(`[player] ${srv.provider}: ${r.data.type} → ${r.data.videoUrl}`);
             setResolved({

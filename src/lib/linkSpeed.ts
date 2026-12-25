@@ -185,6 +185,14 @@ export function recordUnresponsive(iframeUrl: string): void {
   recordSpeed(iframeUrl, { kbps: 0, needKbps: 1, host: "" });
 }
 
+/** A fresh successful probe supersedes a prior failure, even within the speed TTL. */
+export function recordReachable(iframeUrl: string): void {
+  const last = samples.get(iframeUrl);
+  if (last?.kbps !== 0 || last.host) return;
+  samples.delete(iframeUrl);
+  for (const cb of listeners) { try { cb(); } catch {} }
+}
+
 /** Playback itself proved this stream can't keep up (it rebuffered or its
  * buffer kept draining). That beats any probe reading — a probe sees a
  * connection's opening burst, playback sees the sustained rate. No host:

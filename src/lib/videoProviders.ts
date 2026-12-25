@@ -67,7 +67,7 @@ export function canonicalUp4Url(raw: string | null | undefined): string {
   try {
     const u = new URL(value);
     const host = u.hostname.toLowerCase();
-    if (/(^|\.)anime4up\.[a-z]+$/.test(host) || (/\.shop$/.test(host) && /^\/(?:episode|anime)\//i.test(u.pathname))) {
+    if (/(^|\.)animee?4up\.[a-z]+$/.test(host) || (/\.shop$/.test(host) && /^\/(?:episode|anime)\//i.test(u.pathname))) {
       u.hostname = UP4_CANONICAL_HOST;
       return u.toString();
     }

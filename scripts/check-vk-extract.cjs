@@ -17,7 +17,7 @@ const alternate = primary.replace('vkvd196', 'vkvd296');
 let blocked = false, failover = 'vkvd296.okcdn.ru';
 const calls = [];
 const context = { URL, AbortSignal, Set, console, DECOY_RE:/sample[-_.]/,
-  PLAYBACK_UA:'test',
+  ...require('./check-media-probe.cjs'),PLAYBACK_UA:'test',
   session:{defaultSession:{fetch:async(url)=>{assert.ok(url.startsWith('https://vk.com/video_ext.php'));return new Response(JSON.stringify({files:{mp4_1080:primary,failover_host:failover}}));}}},
   fetch:async(url,options)=>{calls.push(url);assert.equal(options.headers.Range,'bytes=0-1');return new Response(null,{status:blocked&&url===primary?403:206});},
   extractViaCapture:async()=>({url:'https://cdn.example.com/browser.m3u8',type:'hls'}),

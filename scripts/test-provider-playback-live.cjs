@@ -10,7 +10,7 @@ const register = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (name, handler) => { handlers.set(name, handler); register(name, handler); };
 require('../dist-electron/electron/main.js');
 const pause = ms => new Promise(r => setTimeout(r, ms));
-const invoke = (name, ...args) => handlers.get(name)({}, ...args);
+const invoke = (name, ...args) => handlers.get(name)({sender:{send(){},isDestroyed:()=>false}}, ...args);
 const watch = fs.readFileSync(path.join(__dirname, '../src/pages/Watch.tsx'), 'utf8');
 const ast = ts.createSourceFile('Watch.tsx', watch, ts.ScriptTarget.Latest, true);
 const proxifySource = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'proxify').getText(ast);
@@ -34,14 +34,41 @@ app.whenReady().then(async () => {
   await new Promise(resolve => devServer.listen(0, '127.0.0.1', resolve));
   const devOrigin = `http://127.0.0.1:${devServer.address().port}`;
   while (!handlers.has('pantoufa:wit-servers')) await pause(100);
-  const wit = process.env.PANTOUFA_SKIP_WIT ? null : await invoke('pantoufa:wit-servers', 'https://witanime.site/watch/one-piece/1180');
-  const script = require('../dist-electron/shared/scrape-scripts.js').EXTRACT_VIDEO_SERVERS;
-  const up4 = process.env.PANTOUFA_SKIP_UP4 ? null : await invoke('pantoufa:scrape', { url:'https://w1.anime4up.rest/episode/انمي-ون-بيس-one-piece-الحلقة-1180-مترجمة/', injectAfter:script, priority:true, timeoutMs:60000 });
+  // Use the production parsers, including Anime4up's hashed watch links.
+  const loadTS = (file) => {
+    const mod = {};
+    new Function('exports','require',compile(fs.readFileSync(file,'utf8')))(mod, name =>
+      name.startsWith('.') ? loadTS(path.resolve(path.dirname(file), name + '.ts')) : require(name));
+    return mod;
+  };
+  const scraper = loadTS(path.resolve(__dirname, '../src/lib/scraper.ts'));
+  global.window = { pantoufa: {
+    fetchHtml: (url,referer,opts) => invoke('pantoufa:fetch-html',{url,referer,...opts}),
+    resolveWitServers: url => invoke('pantoufa:wit-servers',url),
+    up4ResolveWatch: opts => invoke('pantoufa:up4-resolve-watch',opts),
+    hostHardBlocked: url => invoke('pantoufa:host-hard-blocked',url),
+    vid3rbResolutions: url => invoke('pantoufa:vid3rb-resolutions',url),
+  }};
+  const wit = process.env.PANTOUFA_SKIP_WIT ? null : await scraper.scrapeWitanimeEpisodePageDirect(process.env.PANTOUFA_WIT_URL || 'https://witanime.site/watch/one-piece/1180');
+  const up4 = process.env.PANTOUFA_SKIP_UP4 ? [] : await scraper.scrapeAnime4upServersDirect(process.env.PANTOUFA_UP4_URL || 'https://w1.anime4up.rest/episode/انمي-ون-بيس-one-piece-الحلقة-1180-مترجمة/');
+  const a3rb = process.env.PANTOUFA_A3RB_URL ? await scraper.scrapeAnime3rbEpisodeServers(process.env.PANTOUFA_A3RB_URL) : [];
+  console.log('Sources',wit?.servers?.length || 0, up4.length, a3rb.length);
   const fixtureData = process.env.PANTOUFA_SERVER_FIXTURES ? JSON.parse(fs.readFileSync(process.env.PANTOUFA_SERVER_FIXTURES,'utf8')) : [];
   const samples = fixtureData.servers || fixtureData;
-  const servers = [...(wit?.servers || []), ...(up4?.servers || []), ...samples];
+  const servers = [...(wit?.servers || []), ...up4, ...a3rb, ...samples];
   fs.writeFileSync(path.join(app.getPath('temp'), 'pantoufa-e2e/desktop-live-servers.json'), JSON.stringify({ servers }, null, 2));
-  console.log('DISCOVERED', JSON.stringify(servers.map(s => ({ name:s.name, provider:s.provider, iframeUrl:s.iframeUrl }))));
+  console.log('DISCOVERED', JSON.stringify(servers.map(s => ({ name:s.name, provider:s.provider, host:new URL(s.iframeUrl).hostname }))));
+  if (process.env.PANTOUFA_PROBE_ALL) {
+    for (const s of servers) {
+      try {
+        const r = await invoke('pantoufa:direct-extract',{provider:s.provider,iframeUrl:s.iframeUrl,background:true});
+        const p = r?.url && (r.url.startsWith('pantoufa-video:') ? {ok:true,status:'local'} :
+          await invoke('pantoufa:probe-media',{url:r.url,iframeUrl:s.iframeUrl,hls:r.type==='hls'}));
+        console.log('CHECK',s.name,s.provider,new URL(s.iframeUrl).hostname,r?.type,p?.ok,p?.status);
+      } catch { console.log('CHECK',s.name,s.provider,'error'); }
+    }
+    devServer.close();clearTimeout(guard);app.exit(0);return;
+  }
   let failed = 0;
   for (const selector of (process.env.PANTOUFA_PROVIDERS?.split(',') || ['share4max', 'vk', 'streamwish', 'videa', 'videas', 'mega', 'vikingfile'])) {
     const [provider, host] = selector.split('@');

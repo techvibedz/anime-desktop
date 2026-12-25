@@ -112,4 +112,8 @@ const warm = providers.selectWarmupServers(list, 4).map((s) => s.provider);
 assert.deepEqual([...new Set(warm)].length, 4, `warm-up should cover 4 providers, got ${warm}`);
 assert.ok(warm.includes('share4max'), 'megamax must be warmed alongside vid3rb');
 
+speed.recordUnresponsive('retry');
+assert.equal(speed.speedSampleFor('retry').kbps, 0);
+speed.recordReachable('retry');
+assert.equal(speed.speedSampleFor('retry') == null, true);
 console.log('check-link-speed: ok');

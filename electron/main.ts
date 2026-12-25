@@ -1770,7 +1770,7 @@ async function extractVk(
         const probe = await fetch(candidate.url, { headers: { "User-Agent": PLAYBACK_UA, Referer: "https://vk.com/", Range: "bytes=0-1" }, signal: AbortSignal.timeout(4000) });
         answered = true;
         await probe.body?.cancel();
-        if (!probe.ok) continue;
+        if (!mediaResponse(probe)) continue;
         return { url: candidate.url, type: "mp4" };
       } catch { unreachable.add(host); }
     }
@@ -1896,7 +1896,7 @@ const up4MirrorHosts = new Set<string>();
 let up4ActiveMirror: string | null = null;
 function isUp4Host(host: string): boolean {
   host = (host || "").toLowerCase();
-  return /(^|\.)anime4up\.[a-z]+$/.test(host) || up4MirrorHosts.has(host);
+  return /(^|\.)animee?4up\.[a-z]+$/.test(host) || up4MirrorHosts.has(host);
 }
 function noteUp4Mirror(fromUrl: string, toUrl: string | null | undefined): void {
   try {
@@ -2108,11 +2108,9 @@ async function extractAnime4upCdn(
     if (/\/Anime4up-S\d\/mal\/\d+\/\d+\/(?:sub|dub)$/i.test(u.pathname)) {
       u.pathname += "/";
     }
-    // The rotating embed host now redirects to this exact first-party path.
-    // Go there directly: its DNS can differ from the throwaway host's, and a
-    // failed redirect otherwise makes both featured servers look dead.
-    if (/\/Anime4up-S[12]\/mal\/\d+\/\d+\/(?:sub|dub)\/$/i.test(u.pathname))
-      u.host = "w1.anime4up.rest";
+    // The redirecting host now serves several server numbers, including S4.
+    if (/^\/Anime4up-S\d+\/mal\/\d+\/\d+\/(?:sub|dub)\/$/i.test(u.pathname))
+      u.host = up4ActiveMirror || UP4_CANON_HOST;
     iframeUrl = u.toString();
   } catch {}
   allowHost(iframeUrl);
@@ -2123,8 +2121,14 @@ async function extractAnime4upCdn(
       "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
       "Accept-Language": "ar,en;q=0.9",
     };
+    // Request the player as a link from the current episode site.
+    const page = await fetchViaSystemDns(url, {
+      ...headers, Referer: new URL(url).origin + "/",
+    }, Math.min(timeout, 5000));
+    if (page && parseAnime4upStreamUrl(page)) return page;
     const viaEdge = await fetchSourceViaWorkingEdge(url, headers, timeout);
-    if (viaEdge) return viaEdge;
+    if (viaEdge && parseAnime4upStreamUrl(viaEdge)) return viaEdge;
+    if (page || viaEdge) return page || viaEdge;
     try {
       const resp = await session.defaultSession.fetch(url, {
         method: "GET",
@@ -2142,22 +2146,17 @@ async function extractAnime4upCdn(
     }
     return fetchViaSystemDns(url, headers, timeout);
   };
-  // The SAME featured-server path with S1 ⇄ S2 swapped. VnxPlayer authorizes
-  // per (server, episode): one sibling routinely has the episode while the
-  // other refuses (measured live: Mirai Nikki ep1/2 only S2, ep3 only S1;
-  // Re:Zero S2 ep9/10/12/13 both, ep11 neither). A refusal is deterministic
-  // for the URL and flips over MINUTES, not milliseconds, so retrying it 600ms
-  // later only delayed the player's switch — retry once only when the fetch
-  // itself failed, and fall back to the sibling before reporting a dead server.
-  const siblingUrl = (() => {
-    try {
-      const u = new URL(iframeUrl);
-      const m = u.pathname.match(/^(.*\/Anime4up-S)(\d)(\/.*)$/i);
-      if (!m) return null;
-      u.pathname = `${m[1]}${m[2] === "1" ? "2" : "1"}${m[3]}`;
-      return u.toString();
-    } catch { return null; }
-  })();
+  // Follow only sibling links for this exact MAL title, episode and language.
+  function siblingFor(page: string) {
+    const u = new URL(iframeUrl);
+    const match = u.pathname.match(/^\/Anime4up-S(\d+)(\/mal\/\d+\/\d+\/(?:sub|dub)\/)$/i);
+    if (!match) return null;
+    const listed = page.match(/\/Anime4up-S\d+\/mal\/\d+\/\d+\/(?:sub|dub)\//gi) || [];
+    const sibling = listed.find(p => p !== u.pathname && p.endsWith(match[2]));
+    if (!sibling && !/^[12]$/.test(match[1])) return null;
+    u.pathname = sibling || "/Anime4up-S" + (match[1] === "1" ? "2" : "1") + match[2];
+    return u.toString();
+  }
   let html = "";
   let refused = false;
   for (const timeout of [6000, 12000]) {
@@ -2185,6 +2184,7 @@ async function extractAnime4upCdn(
   }
   // Only when the primary page actually loaded (refusal or a dead stream
   // edge) — a totally unreachable site means the sibling won't answer either.
+  const siblingUrl = !stream && html ? siblingFor(html) : null;
   if (!stream && html && siblingUrl && siblingUrl !== iframeUrl) {
     allowHost(siblingUrl);
     const page = await fetchPlayerPage(siblingUrl, 8000);
@@ -2575,12 +2575,13 @@ async function extractMp4upload(
       }
       if (resp.ok) {
         const text = (await resp.text()).replace(/\\\//g, "/").replace(/&amp;/g, "&");
-        if (/^\s*File (?:was deleted|not found)\s*[.!]?\s*$/i.test(text)) {
+        if (/^\s*File (?:was deleted|not found)\s*[.!]?\s*$/i.test(text) ||
+            /<(?:title|h1)[^>]*>\s*(?:Video|File) (?:removed|deleted|not found)\s*[.!]?\s*<\//i.test(text)) {
           return { url: "", type: "mp4", denied: true };
         }
         // A Cloudflare interstitial / placeholder returns 200 but carries no
         // player config — only accept a body that actually has a source.
-        if (/player\.src|sources?\s*[:=]|\.mp4/i.test(text)) html = text;
+        if (/player\.src|sources?\s*[:=]|\.mp4\b|eval\(function\(p,a,c,k,e/i.test(text)) html = text;
         else console.warn("[extractMp4upload] 200 but no source markers, retrying");
       }
     } catch (e) {
@@ -2611,7 +2612,7 @@ async function extractMp4upload(
     for (const text of haystacks) {
       for (const re of patterns) {
         const url = text.match(re)?.[1];
-        if (url && !/sample[-_.]|placeholder|bigbuckbunny|tos\.mp4/i.test(url)) {
+        if (url && /^https?:\/\//i.test(url) && /\.mp4(?:[?#]|$)/i.test(url) && !/sample[-_.]|placeholder|bigbuckbunny|tos\.mp4/i.test(url)) {
           console.info(`[extractMp4upload] HTML unpack hit → ${url}`);
           return { url, type: "mp4" };
         }
@@ -2668,9 +2669,14 @@ async function probeVid3rbEdge(src: string, headers: Record<string, string>): Pr
         redirect: "follow",
         cache: "no-store",
       });
-      if (res.ok || res.status === 206) {
-        const body = await res.arrayBuffer().catch(() => null);
-        if (body && body.byteLength > 0) {
+      if (!mediaResponse(res)) {
+        void res.body?.cancel().catch(() => {});
+        if ([401,403,404,410,429].includes(res.status)) return null;
+      } else if (res.body) {
+        // Some file hosts ignore Range and send the whole episode.
+        const reader = res.body.getReader();
+        const chunk = await reader.read().finally(() => { void reader.cancel().catch(() => {}); });
+        if (chunk.value?.byteLength) {
           // Prefer the final redirect target (files-N edge) so playback skips
           // the 302 round-trip; fall back to the original URL.
           try {
@@ -4496,6 +4502,10 @@ app.whenReady().then(() => {
       ) {
         const viaHtml = await extractViaHtml(opts.iframeUrl, `extract:${opts.provider}`);
         if (viaHtml) return viaHtml;
+        // VikingFile often serves a human verification page with an empty
+        // video tag. Don't spend a capture slot per quality during discovery.
+        // An explicit selection still gets the full foreground resolver.
+        if (opts.provider === "vikingfile" && opts.background) return null;
         // voe/share4max sometimes sit behind Cloudflare → allow extra time.
         const timeout = opts.provider === "uqload" ? 25000 : 32000;
         return await extractViaCapture(opts.iframeUrl, `extract:${opts.provider}`, timeout, opts.background);
@@ -4837,7 +4847,14 @@ app.whenReady().then(() => {
       // would drop them (or only iframe-play them).
       const providerForLabel = (label: string) => {
         if (label.includes("mp4upload")) return "mp4upload";
-        if (label.includes("hgcloud")) return "streamwish";
+        if (/hgcloud|streamwish|wishfast/.test(label)) return "streamwish";
+        if (/megamax|share4max/.test(label)) return "share4max";
+        if (/mixdrop|mxdrop/.test(label)) return "mixdrop";
+        if (/uqload|savefiles/.test(label)) return "uqload";
+        if (label.includes("dood")) return "doodstream";
+        if (label.includes("streamruby")) return "streamruby";
+        if (label.includes("voe")) return "voe";
+        if (label.startsWith("vk")) return "vk";
         if (label.includes("videas")) return "videas";
         if (label.includes("videa")) return "videa";
         if (/vik(?:i|1)ngfile/.test(label)) return "vikingfile";
@@ -4941,7 +4958,7 @@ app.whenReady().then(() => {
                 }
                 if (!manifest) {
                   const manifestResp = await fetch(sourcesUrl, { method: "POST", headers });
-                  if (!manifestResp.ok) { resolve([{ debug: "manifest-" + manifestResp.status }]); return; }
+                  if (!manifestResp.ok) { resolve([{ debug: manifestResp.status === 429 ? "rate-limited" : "manifest-" + manifestResp.status }]); return; }
                   manifest = await manifestResp.json();
                 }
                 __t.manifest = Date.now() - waitStart;
@@ -4955,7 +4972,10 @@ app.whenReady().then(() => {
                     entries.push({ quality: q, label: label, token: e.token });
                   });
                 });
-                const rank = (l) => l.includes("hgcloud") ? 0 : l.includes("videa") ? 1 : l.includes("mp4upload") ? 2 : /vik(?:i|1)ngfile/.test(l) ? 3 : l.includes("mega") ? 4 : 9;
+                const provider = ${providerForLabel.toString()};
+                const ranks = {streamwish:0, videa:1, videas:1, mp4upload:2, share4max:2,
+                  mega:3, gdrive:3, mixdrop:3, uqload:3, doodstream:3, streamruby:3, voe:3, vk:4, vikingfile:5};
+                const rank = (l) => ranks[provider(l)] ?? 9;
                 entries.sort((a, b) => rank(a.label) - rank(b.label));
                 // Every primed token is two more /watch/ hits against a limiter
                 // that locks the whole IP out for 20+ minutes. Hosts the app
@@ -4980,7 +5000,7 @@ app.whenReady().then(() => {
                 // fixed 10s wait gained nothing over ~2s of quiet). Stop when
                 // every gate landed, or nothing new landed for QUIET_MS, capped
                 // at maxMs. Unlanded gates still ship as stream-gate iframes.
-                const QUIET_MS = 2000;
+                const QUIET_MS = 3000;
                 const waitForGates = async (maxMs) => {
                   const start = Date.now();
                   if (!inWebView) { await new Promise((r) => setTimeout(r, maxMs)); return; }
@@ -5011,20 +5031,19 @@ app.whenReady().then(() => {
                 };
                 const progressTimer = setInterval(postProgress, 200);
                 __t.prime = [];
-                let primeGap = 700;
-                for (const e of entries) {
+                // Pace requests before sending. A fast third request can rate-limit
+                // the redirect still in flight for the second player.
+                for (const [index, e] of entries.entries()) {
+                  if (index > 0) await new Promise((r) => setTimeout(r, index === 1 ? 1200 : 2400));
                   try {
                     const __p0 = Date.now();
-                    let ready = await fetch("/watch/stream-source/" + e.token, { method: "POST", headers });
+                    const ready = await fetch("/watch/stream-source/" + e.token, { method: "POST", headers });
                     __t.prime.push(e.label + ":" + ready.status + ":" + (Date.now() - __p0));
+                    // Keep landed servers and respect the source's rate limit.
                     if (ready.status === 429) {
-                      // The token endpoint allows a burst of ~2 then refills
-                      // slowly; slow the rest of the round down instead of
-                      // collecting a 429 per entry (each one feeds the long
-                      // /watch/ lockout).
-                      primeGap = 1300;
-                      await new Promise((r) => setTimeout(r, 1300));
-                      ready = await fetch("/watch/stream-source/" + e.token, { method: "POST", headers });
+                      out[0].limited = true;
+                      if (out.length === 1) out[0].debug = "rate-limited";
+                      break;
                     }
                     if (!ready.ok) continue;
                     const settings = await ready.json();
@@ -5037,7 +5056,6 @@ app.whenReady().then(() => {
                     document.body.appendChild(frame);
                     out.push({ label: e.label, quality: e.quality, token: e.token, sandbox: settings.sandbox, referrerPolicy: settings.referrerPolicy });
                   } catch (err) {}
-                  await new Promise((r) => setTimeout(r, primeGap));
                 }
                 // The gate's anti-bot layer rejects fetch (Sec-Fetch-Mode:
                 // cors) and top-level navigations, but accepts IFRAME
@@ -5048,10 +5066,11 @@ app.whenReady().then(() => {
                 await waitForGates(inWebView ? 6000 : 10000);
                 __t.gates = Date.now() - waitStart;
                 // Retry only gates the Windows browser saw fail; no second manifest.
-                if (window.__pantoufaGateRedirects) {
+                if (!out[0].limited && window.__pantoufaGateRedirects) {
                   for (const item of out) if (item.token && !window.__pantoufaGateRedirects[item.token]) {
                     await new Promise((r) => setTimeout(r, 700));
                     const ready = await fetch("/watch/stream-source/" + item.token, { method: "POST", headers });
+                    if (ready.status === 429) break;
                     if (!ready.ok) continue;
                     const frame = document.createElement("iframe");
                     frame.referrerPolicy = item.referrerPolicy === "origin" ? "origin" : "no-referrer";

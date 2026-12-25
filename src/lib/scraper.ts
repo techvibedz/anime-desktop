@@ -446,7 +446,8 @@ function mapWitServers(servers: { id: string; name: string; iframeUrl: string; p
     // (hgcloud→streamwish, videa→videa, mega→mega, …) because the gate URL
     // itself carries no provider pattern. Fall back to host classification
     // for older preloads that don't send it.
-    provider: server.provider || classifyProvider(server.iframeUrl, server.name),
+    provider: server.provider && server.provider !== "generic"
+      ? server.provider : classifyProvider(server.iframeUrl, server.name),
   }));
 }
 

@@ -1,4 +1,4 @@
-import { measureServerSpeed, recordUnresponsive } from "./linkSpeed";
+import { measureServerSpeed, recordUnresponsive, recordReachable } from "./linkSpeed";
 import { storage } from "./storage";
 import { resolveWitanimeEpisode } from "./witanimeMatch";
 import { fuzzyScore, sourceSearchQueries } from "./fuzzy";
@@ -1467,16 +1467,25 @@ export function fetchCompleteVideoServers(
       const existing = checks.get(key);
       if (existing) return existing;
       const check = (async () => {
+        const extraction = resolveVideo(server.iframeUrl, server.provider, { fresh: !!options.force, background: true });
         const result = await withTimeout(
-          resolveVideo(server.iframeUrl, server.provider, { fresh: !!options.force, background: true }),
+          extraction,
           25_000, { success: false, error: "Timed out" } as ResolvePayload,
         ).catch(() => null);
-        if (!result?.success || result.data.type === "iframe" || !validateMediaUrl(result.data.videoUrl, server.provider)) return null;
-        if (!await isReachableMedia(result.data.videoUrl, server.iframeUrl, result.data.type === "hls")) {
-          invalidateResolveCache(server.iframeUrl);
-          recordUnresponsive(server.iframeUrl);
+        if (!result?.success || result.data.type === "iframe" || !validateMediaUrl(result.data.videoUrl, server.provider)) {
+          // Keep manual selection available, but rank failed native choices last.
+          if (!resolveCache.has(server.iframeUrl)) recordUnresponsive(server.iframeUrl);
           return null;
         }
+        if (!await isReachableMedia(result.data.videoUrl, server.iframeUrl, result.data.type === "hls")) {
+          // A foreground click may have replaced this background token.
+          if (resolveCache.get(server.iframeUrl)?.promise === extraction) {
+            invalidateResolveCache(server.iframeUrl);
+            recordUnresponsive(server.iframeUrl);
+          }
+          return null;
+        }
+        if (resolveCache.get(server.iframeUrl)?.promise === extraction) recordReachable(server.iframeUrl);
         return result;
       })();
       checks.set(key, check);
