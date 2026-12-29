@@ -1,3 +1,4 @@
+import { supplementEpisodes, supplementalServers } from "./supplementalEpisodes";
 import { measureServerSpeed, recordUnresponsive, recordReachable } from "./linkSpeed";
 import { storage } from "./storage";
 import { resolveWitanimeEpisode } from "./witanimeMatch";
@@ -489,7 +490,7 @@ export async function fetchEpisodes(animeUrl: string, onUpdated?: (p: EpisodesPa
   // Re-clean the title on every return so entries cached by an older build (with
   // the "أنمي … مترجم" decoration) display cleanly too.
   const clean = (p: EpisodesPayload): EpisodesPayload => {
-    if (p?.data) p.data.title = cleanAnimeTitle(p.data.title);
+    if (p?.data) return { ...p, data: supplementEpisodes({ ...p.data, title: cleanAnimeTitle(p.data.title) }) };
     return p;
   };
   // Return the cached payload instantly, then revalidate in the background and
@@ -873,6 +874,8 @@ type WitServersCache = { servers: RawServer[]; episodeTitle: string; animeTitle:
 const isWitGateUrl = (url: string) => /witanime\.[a-z]+\/watch\/stream-gate\//i.test(url);
 
 async function doFetchVideoServers(rawEpisodeUrl: string, url4up?: string, force = false) {
+  const supplement = supplementalServers(rawEpisodeUrl);
+  if (supplement) return { ...supplement, data: { ...supplement.data, up4EpisodeUrl: null } };
   const episodeUrl = canonicalUp4Url(rawEpisodeUrl);
   const primaryIsUp4 = isUp4Url(episodeUrl);
   // Fast lane for anime4up-primary episodes: the entire server list lives in

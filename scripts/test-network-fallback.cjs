@@ -50,7 +50,7 @@ function run(source, context) {
   const okProbe = (url) => Object.defineProperty(new Response(new Uint8Array(2), {status:206}), 'url', {value:url});
   const makePlayerContext = (opts = {}) => {
     const ctx = {
-      ...require('./check-media-probe.cjs'), jobs: [], probes: [], hardBlocked: [], throttled: [],
+      ...require('./check-media-probe.cjs'), verifiedVidEdges: new Map(), jobs: [], probes: [], hardBlocked: [], throttled: [],
       session: { defaultSession: { fetch: async (url, init) => {
         ctx.probes.push({ url, ua: init.headers['User-Agent'] });
         if (opts.dead && opts.dead(url, ctx)) throw new Error('edge tarpit');
@@ -87,6 +87,7 @@ function run(source, context) {
   const player = makePlayerContext();
   const result = await player.extractVid3rb('https://video.vid3rb.com/player/test#vid3rb=720');
   assert.equal(result.url, 'https://video.vid3rb.com/720.mp4');
+  assert.ok(player.verifiedVidEdges.get(result.url) > Date.now(), 'discovery can reuse the first-byte probe');
   assert.equal(player.jobs.length, 1);
   assert.equal(player.jobs[0].url, 'https://video.vid3rb.com/player/test', 'fragment never reaches the browser');
   assert.equal(player.jobs[0].injectBefore, 'HOOK');

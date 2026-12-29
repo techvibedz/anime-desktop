@@ -162,7 +162,8 @@ export function measureServerSpeed(
   if (running) return running;
   const measure = window.pantoufa?.measureMedia;
   if (!measure || !/^https?:/i.test(videoUrl)) return Promise.resolve(null);
-  const p = withProbeSlot(() => measure(videoUrl, server.iframeUrl, type === "hls" ? 8000 : 6000))
+  const p = withProbeSlot(() => playingStream === server.iframeUrl
+    ? Promise.resolve(null) : measure(videoUrl, server.iframeUrl, type === "hls" ? 8000 : 6000))
     .then((r) => {
       // ok = the stream answered. A stream that answered but delivered
       // (almost) nothing in the window is the clearest "too slow" there is.

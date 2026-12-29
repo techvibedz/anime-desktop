@@ -2662,13 +2662,16 @@ async function extractMp4upload(
 // forever, then drops to the embed" report). Mobile validates the edge with a
 // 2-byte Range request before handing it to the player and moves to the next
 // candidate when it hangs; same here.
+const verifiedVidEdges = new Map<string, number>();
+const vidMeasurements = new Map<string, () => void>();
+
 async function probeVid3rbEdge(src: string, headers: Record<string, string>): Promise<string | null> {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const res = await session.defaultSession.fetch(src, {
         method: "GET",
         headers: { ...headers, Range: "bytes=0-1" },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(attempt === 1 ? 3000 : 5000),
         redirect: "follow",
         cache: "no-store",
       });
@@ -3068,7 +3071,10 @@ async function extractVid3rb(
     for (const candidate of ordered.slice(0, 4)) {
       const validated = await probeVid3rbEdge(candidate.src, headers);
       if (validated) {
-        console.info(`[extractVid3rb] ${candidate.res || "?"}p edge ok → ${validated}`);
+        // Reuse the first-byte proof during discovery, never for raw fallbacks.
+        const now = Date.now();
+        for (const [key, until] of verifiedVidEdges) if (until <= now) verifiedVidEdges.delete(key);
+        verifiedVidEdges.set(validated, now + 5000);
         return { url: validated, type: /\.m3u8(\?|$)/i.test(validated) ? "hls" : "mp4" };
       }
       console.warn(`[extractVid3rb] ${candidate.res || "?"}p edge not answering, trying next`);
@@ -4582,6 +4588,7 @@ app.whenReady().then(() => {
     const raw = typeof opts === "string" ? opts : opts?.url;
     const embed = typeof opts === "string" ? "" : opts?.iframeUrl;
     const hls = typeof opts !== "string" && !!opts?.hls;
+    if (!hls && (verifiedVidEdges.get(raw) ?? 0) > Date.now()) return { ok: true, status: 206 };
     let origin = "";
     try { if (embed && /^https?:/.test(embed)) origin = new URL(embed).origin; } catch {}
     return probeStream(raw, async (target, range, signal) => {
@@ -4682,6 +4689,7 @@ app.whenReady().then(() => {
     // only bytes after the first BURST_SKIP_MS count. TTFB excluded: it's
     // latency, not the rate playback can sustain.
     const BURST_SKIP_MS = 1500;
+    let interrupted = false;
     const readRate = (r: Opened, maxBytes: number) => new Promise<{ bytes: number; ms: number; kbps: number }>((resolve) => {
       const t0 = Date.now();
       let bytes = 0;
@@ -4692,6 +4700,7 @@ app.whenReady().then(() => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        vidMeasurements.delete(opts.url);
         try { r.req.abort(); } catch {}
         const end = Date.now();
         const ms = Math.max(1, end - t0);
@@ -4701,6 +4710,9 @@ app.whenReady().then(() => {
         resolve({ bytes, ms, kbps: Math.round(steady / 1024) });
       };
       const timer = setTimeout(finish, Math.max(300, deadline - Date.now()));
+      if (/(^|\.)vid3rb\.com$/i.test(new URL(opts.url).hostname)) {
+        vidMeasurements.set(opts.url, () => { interrupted = true; finish(); });
+      }
       r.msg.on("data", (c: Buffer) => {
         bytes += c.length;
         if (markBytes < 0 && Date.now() - t0 >= BURST_SKIP_MS) { markBytes = bytes; markAt = Date.now(); }
@@ -4738,6 +4750,7 @@ app.whenReady().then(() => {
         const range = /\/(\d+)\s*$/.exec(first.header("content-range"));
         const totalBytes = range ? Number(range[1]) : first.status === 200 ? Number(first.header("content-length") || 0) : 0;
         const { bytes, ms, kbps } = await readRate(first, 4_000_000);
+        if (interrupted) return empty;
         const host = hostOf(first.finalUrl);
         return { ok: true, kbps: withBestLane(kbps, host), needKbps: 0, bytes, ms, host, status: first.status, totalBytes };
       }
@@ -4796,6 +4809,8 @@ app.whenReady().then(() => {
     userAgent: () => mainWindow?.webContents.getUserAgent() || PLAYBACK_UA,
   });
   ipcMain.handle("pantoufa:readahead-open", async (_e, opts: { url: string; runtimeSec?: number }) => {
+    // Release the file connection before the player opens its own Range.
+    vidMeasurements.get(opts?.url)?.();
     try { return await openReadAhead(String(opts?.url || ""), Number(opts?.runtimeSec) || undefined); }
     catch (e) { console.warn("[read-ahead] open failed:", e); return null; }
   });
