@@ -1,3 +1,4 @@
+import { trustedSources, isOfficialFallback, mergeEpisodes } from "../lib/supplementalEpisodes";
 import { isUp4Url } from "../lib/videoProviders";
 import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -32,7 +33,7 @@ import type { DownloadMeta } from "../lib/downloads";
 import { t } from "../lib/i18n";
 import { LogoLoader } from "../components/LogoLoader";
 
-type SourceId = "witanime" | "anime4up" | "anime3rb";
+type SourceId = "osn" | "witanime" | "anime4up" | "anime3rb";
 type TabKey = "episodes" | "related" | "maylike" | "info";
 type GridEpisode = Episode & {
   href4up: string | null;
@@ -54,10 +55,14 @@ export function AnimeDetailPage() {
   const animeHref = id ? decodeURIComponent(id) : "";
   const [lastWatched, setLastWatched] = useState<WatchEntry | null>(null);
   const [lastWatchedLoaded, setLastWatchedLoaded] = useState(false);
-  const [data, setData] = useState<AnimeDetail | null>(null);
+  const [primaryData, setData] = useState<AnimeDetail | null>(null);
   const [episodes4up, setEpisodes4up] = useState<Episode[]>([]);
   const [episodes3rb, setEpisodes3rb] = useState<Episode[]>([]);
   const [merged, setMerged] = useState<{ anime4up: string } | null>(null);
+  const trusted = useMemo(() => trustedSources(primaryData?.episodes ?? [], episodes4up, episodes3rb,
+    primaryData?.title ?? "", merged?.anime4up), [primaryData, episodes4up, episodes3rb, merged]);
+  const data = useMemo(() => primaryData && mergeEpisodes(primaryData, [...trusted.up4, ...trusted.a3rb]),
+    [primaryData, trusted]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -272,15 +277,6 @@ export function AnimeDetailPage() {
     });
   }, [data, animeHref]);
 
-  // A title-based secondary lookup can resolve a different season/cour. Match
-  // the mobile app's trust guard: require overlap with the opened page and
-  // clamp secondaries to its episode-number range. When the primary list is
-  // empty, keep the secondary lists because they are the only usable data.
-  const trusted = useMemo(
-    () => trustedSources(data?.episodes ?? [], episodes4up, episodes3rb),
-    [data?.episodes, episodes4up, episodes3rb],
-  );
-
   // Record this anime's completion state (caught-up / finished) for the
   // poster-card badges — synced to the cloud so the mobile app sees it too.
   // Recomputed whenever the episode lists or the watched-set change; "finished"
@@ -350,8 +346,9 @@ export function AnimeDetailPage() {
     const found = new Set<SourceId>([sourceOfHref(animeHref)]);
     if (trusted.up4.length > 0) found.add("anime4up");
     if (trusted.a3rb.length > 0) found.add("anime3rb");
-    return (["witanime", "anime4up", "anime3rb"] as SourceId[]).filter((source) => found.has(source));
-  }, [animeHref, trusted]);
+    if (displayEpisodes.some(ep => ep.sources.includes("osn"))) found.add("osn");
+    return (["witanime", "anime4up", "anime3rb", "osn"] as SourceId[]).filter((source) => found.has(source));
+  }, [animeHref, trusted, displayEpisodes]);
 
   // The set of episode numbers watched for THIS anime (cross-source), resolved
   // ONCE instead of re-deriving the title key (NFKD + regex) inside every card.
@@ -1198,6 +1195,7 @@ function titleFromSlug(href: string): string {
 }
 
 function sourceOfHref(href: string): SourceId {
+  if (isOfficialFallback(href)) return "osn";
   if (/anime3rb\.com/i.test(href)) return "anime3rb";
   if (isUp4Url(href)) return "anime4up";
   return "witanime";
@@ -1206,42 +1204,13 @@ function sourceOfHref(href: string): SourceId {
 function sourceLabel(source: SourceId): string {
   if (source === "anime4up") return "Anime4up";
   if (source === "anime3rb") return "Anime3rb";
+  if (source === "osn") return "OSN+";
   return "WitAnime";
 }
 
 function sourceShortLabel(source: SourceId): string {
   if (source === "anime4up") return "4up";
   if (source === "anime3rb") return "3rb";
+  if (source === "osn") return "OSN+";
   return "wit";
-}
-
-function trustedSources(
-  anchor: Episode[],
-  up4: Episode[],
-  a3rb: Episode[],
-): { up4: Episode[]; a3rb: Episode[] } {
-  const anchorNums = new Set<number>();
-  for (const episode of anchor) {
-    if (episode.number != null) anchorNums.add(episode.number);
-  }
-  if (anchorNums.size === 0) return { up4, a3rb };
-
-  let min = Infinity;
-  let max = -Infinity;
-  for (const number of anchorNums) {
-    min = Math.min(min, number);
-    max = Math.max(max, number);
-  }
-
-  const clamp = (episodes: Episode[]) => {
-    const overlaps = episodes.some(
-      (episode) => episode.number != null && anchorNums.has(episode.number),
-    );
-    if (!overlaps) return [];
-    return episodes.filter(
-      (episode) => episode.number != null && episode.number >= min && episode.number <= max,
-    );
-  };
-
-  return { up4: clamp(up4), a3rb: clamp(a3rb) };
 }

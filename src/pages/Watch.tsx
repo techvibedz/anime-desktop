@@ -1,9 +1,10 @@
+import { isOfficialFallback, osnFinale, trustedSources, mergeEpisodes } from "../lib/supplementalEpisodes";
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams, Link, useNavigate } from "react-router-dom";
 import Hls from "hls.js";
 import {
-  fetchVideoServers, fetchCompleteVideoServers, enrichServersFromUp4, resolveVideo, fetchEpisodes, fetchEpisodesUp4,
+  fetchVideoServers, fetchCompleteVideoServers, enrichServersFromUp4, resolveVideo, fetchEpisodes, fetchEpisodesUp4, fetchAnime3rbEpisodes,
   resolveUp4EpisodeUrl, fetchAnime3rbServers, fetchAnime3rbServersByUrl,
   isDefinitiveMiss, clearDefinitiveMiss, prefetchAnime3rbServers,
   invalidateServersCache, invalidateResolveCache, invalidateNetworkCaches,
@@ -657,10 +658,22 @@ export function WatchPage() {
     setSiblings([]);
     setUp4Siblings([]);
     setAnimeTitleFromDetail("");
-    fetchEpisodes(resolvedAnimeHref)
+    let current: Awaited<ReturnType<typeof fetchEpisodes>>["data"] | undefined;
+    let up4: Episode[] = [], a3rb: Episode[] = [];
+    let up4Href: string | undefined;
+    const update = () => {
+      if (cancelled || !current) return;
+      const verified = trustedSources(current.episodes, up4, a3rb, current.title, up4Href);
+      setSiblings(mergeEpisodes(current, [...verified.up4, ...verified.a3rb]).episodes);
+    };
+    fetchEpisodes(resolvedAnimeHref, fresh => { current = fresh.data; update(); })
       .then((r) => {
         if (cancelled) return;
-        setSiblings(r.data.episodes);
+        current ??= r.data;
+        update();
+        if (!/anime3rb\.com/i.test(resolvedAnimeHref)) {
+          void fetchAnime3rbEpisodes(r.data.title).then(rows => { a3rb = rows; update(); }).catch(() => {});
+        }
         setUp4Siblings(r.data.episodes4up || []);
         if (r.data.title) setAnimeTitleFromDetail(r.data.title);
         if (r.data.poster) setPosterFromDetail(r.data.poster);
@@ -669,7 +682,13 @@ export function WatchPage() {
         // can be enriched even when the watch link didn't carry ?up4=.
         if (!isUp4Url(resolvedAnimeHref)) {
           fetchEpisodesUp4(resolvedAnimeHref, r.data.title || null, r.data.up4Hint)
-            .then((up4) => { if (!cancelled && up4.episodes4up.length) setUp4Siblings(up4.episodes4up); })
+            .then(result => {
+              if (cancelled || !result.episodes4up.length) return;
+              up4 = result.episodes4up;
+              up4Href = result.merged?.anime4up;
+              setUp4Siblings(up4);
+              update();
+            })
             .catch(() => {});
         }
       })
@@ -3354,7 +3373,15 @@ export function WatchPage() {
         onMouseMove={showControls}
         onMouseLeave={() => { if (isPlaying && !holdControlsRef.current) setControlsVisible(false); }}
       >
-        {status === "playing" && resolved ? (
+        {isOfficialFallback(episodeUrl) && !isOffline && (!sortedServers.length || allBroken) ? (
+          <div dir="rtl" className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
+            <h2 className="text-lg font-bold">الحلقة 16 · Zi Jin: Yu Miao Fang</h2>
+            <p className="text-sm text-text-muted">تُفتح الحلقة على موقع OSN+ وقد تحتاج إلى اشتراك حسب بلدك.</p>
+            <button onClick={() => void window.pantoufa.openExternal(osnFinale)}
+              className="rounded-full bg-accent px-6 py-3 font-bold text-black">مشاهدة على <bdi>OSN+ ↗</bdi></button>
+            {loadingServers && <p className="text-xs text-text-muted">{t.loadingServers}</p>}
+          </div>
+        ) : status === "playing" && resolved ? (
           resolved.type === "iframe" || resolved.type === "dailymotion" ? (
             /* Iframe playback path.
              *

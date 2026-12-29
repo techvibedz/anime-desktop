@@ -1454,7 +1454,7 @@ export function isVid3rbPlayerUrlExpired(playerUrl: string, now = Date.now()): b
  * detail page's cross-source union (so episodes missing from witanime/anime4up
  * still show) and to open anime3rb-only anime as a first-class detail page. */
 
-export type A3rbEpisode = { title: string; number: number; type: string; screenshot: string; href: string };
+export type A3rbEpisode = { inferred?: boolean; title: string; number: number; type: string; screenshot: string; href: string };
 export type A3rbDetail = { title: string; poster: string; synopsis: string; genres: string[]; episodes: A3rbEpisode[] };
 
 function a3rbMetaContent(html: string, prop: string): string | null {
@@ -1485,7 +1485,7 @@ function parseA3rbEpisodesFromTitle(html: string, slug: string): A3rbEpisode[] {
   const max = Math.max(...nums);
   const out: A3rbEpisode[] = [];
   for (let n = 1; n <= max; n++) {
-    out.push({ title: "الحلقة " + n, number: n, type: "", screenshot: "", href: `${A3RB_BASE}/episode/${slug}/${n}` });
+    out.push({ title: "الحلقة " + n, number: n, type: "", screenshot: "", inferred: !nums.has(n), href: `${A3RB_BASE}/episode/${slug}/${n}` });
   }
   return out;
 }

@@ -1,7 +1,7 @@
-import { supplementEpisodes, supplementalServers } from "./supplementalEpisodes";
+import { supplementEpisodes, isOfficialFallback, witRows } from "./supplementalEpisodes";
 import { measureServerSpeed, recordUnresponsive, recordReachable } from "./linkSpeed";
 import { storage } from "./storage";
-import { resolveWitanimeEpisode } from "./witanimeMatch";
+import { matchWitanimeTitle, resolveWitanimeEpisode } from "./witanimeMatch";
 import { fuzzyScore, sourceSearchQueries } from "./fuzzy";
 import {
   scrapeWitanimeHome,
@@ -486,11 +486,28 @@ function detailSignature(p: EpisodesPayload): string {
   return `${p.data.totalEpisodes}:${eps.length}:${eps[0]?.href || ""}:${eps[eps.length - 1]?.href || ""}`;
 }
 
+async function missingWitEpisodes(title: string): Promise<Episode[]> {
+  const cards = await searchWitanimeDirectList(title);
+  if (!cards?.length) return [];
+  const page = matchWitanimeTitle([title], cards, tm_seasonNum);
+  if (!page || !/^https:\/\/(?:www\.)?witanime\.[a-z]+\/anime\//i.test(page)) return [];
+  const html = await window.pantoufa.fetchHtml(page, "https://witanime.site/", { attempts: 1, timeoutMs: 8000 });
+  return html ? witRows(html, page) : [];
+}
+
 export async function fetchEpisodes(animeUrl: string, onUpdated?: (p: EpisodesPayload) => void): Promise<EpisodesPayload> {
   // Re-clean the title on every return so entries cached by an older build (with
   // the "أنمي … مترجم" decoration) display cleanly too.
+  let revision = 0;
   const clean = (p: EpisodesPayload): EpisodesPayload => {
-    if (p?.data) return { ...p, data: supplementEpisodes({ ...p.data, title: cleanAnimeTitle(p.data.title) }) };
+    const generation = ++revision;
+    const enrich = (detail: typeof p.data) => {
+      if (!p.success || /\/movie\/|stardima\.com/i.test(animeUrl)) return detail;
+      return supplementEpisodes(detail, animeUrl, () => missingWitEpisodes(detail.title), onUpdated ? data => {
+        if (generation === revision) onUpdated({ ...p, data });
+      } : undefined);
+    };
+    if (p?.data) return { ...p, data: enrich({ ...p.data, title: cleanAnimeTitle(p.data.title) }) };
     return p;
   };
   // Return the cached payload instantly, then revalidate in the background and
@@ -874,8 +891,10 @@ type WitServersCache = { servers: RawServer[]; episodeTitle: string; animeTitle:
 const isWitGateUrl = (url: string) => /witanime\.[a-z]+\/watch\/stream-gate\//i.test(url);
 
 async function doFetchVideoServers(rawEpisodeUrl: string, url4up?: string, force = false) {
-  const supplement = supplementalServers(rawEpisodeUrl);
-  if (supplement) return { ...supplement, data: { ...supplement.data, up4EpisodeUrl: null } };
+  if (isOfficialFallback(rawEpisodeUrl)) return { success: false, data: {
+    episodeTitle: "الحلقة 16", animeTitle: "Zi Jin: Yu Miao Fang", animeHref: "",
+    serverCount: 0, servers: [], navigation: { prev: null, next: null }, up4EpisodeUrl: null
+  } };
   const episodeUrl = canonicalUp4Url(rawEpisodeUrl);
   const primaryIsUp4 = isUp4Url(episodeUrl);
   // Fast lane for anime4up-primary episodes: the entire server list lives in
@@ -1274,9 +1293,7 @@ export async function fetchAnime3rbEpisodes(animeTitle: string): Promise<Episode
   const cached = await readCache<Episode[]>(cacheKey, A3RB_EPS_TTL);
   if (cached) return cached;
   const detail = await scrapeAnime3rbTitlePage(titleUrl).catch(() => null);
-  const eps: Episode[] = (detail?.episodes || []).map((e) => ({
-    title: e.title, number: e.number, type: e.type, screenshot: e.screenshot, href: e.href,
-  }));
+  const eps: Episode[] = detail?.episodes || [];
   if (eps.length > 0) void writeCache(cacheKey, eps);
   return eps;
 }
@@ -1385,7 +1402,7 @@ export function fetchCompleteVideoServers(
     const witAnimeKey = (title: string) =>
       WIT_ANIME_CACHE_PREFIX + title.toLowerCase().replace(/\s+/g, " ").trim();
     const loadWit = async (title: string): Promise<CompleteVideoServersPayload | null> => {
-      if ((!primaryIsUp4 && !primaryIsA3rb) || episodeNumber == null) return null;
+      if ((!primaryIsUp4 && !primaryIsA3rb && !isOfficialFallback(episodeUrl)) || episodeNumber == null) return null;
       const knownHref = options.animeHref?.replace(/https?:\/\/[^/]*witanime\.[^/]+/i, "https://witanime.site");
       const remembered = !knownHref && title ? await readCache<string>(witAnimeKey(title), UP4_CACHE_TTL) : null;
       const href = await resolveWitanimeEpisode(
