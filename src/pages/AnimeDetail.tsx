@@ -33,7 +33,7 @@ import type { DownloadMeta } from "../lib/downloads";
 import { t } from "../lib/i18n";
 import { LogoLoader } from "../components/LogoLoader";
 
-type SourceId = "iqiyi" | "witanime" | "anime4up" | "anime3rb";
+type SourceId = "lookup" | "witanime" | "anime4up" | "anime3rb";
 type TabKey = "episodes" | "related" | "maylike" | "info";
 type GridEpisode = Episode & {
   href4up: string | null;
@@ -346,8 +346,8 @@ export function AnimeDetailPage() {
     const found = new Set<SourceId>([sourceOfHref(animeHref)]);
     if (trusted.up4.length > 0) found.add("anime4up");
     if (trusted.a3rb.length > 0) found.add("anime3rb");
-    if (displayEpisodes.some(ep => ep.sources.includes("iqiyi"))) found.add("iqiyi");
-    return (["witanime", "anime4up", "anime3rb", "iqiyi"] as SourceId[]).filter((source) => found.has(source));
+    if (displayEpisodes.some(ep => ep.sources.includes("lookup"))) found.add("lookup");
+    return (["witanime", "anime4up", "anime3rb", "lookup"] as SourceId[]).filter((source) => found.has(source));
   }, [animeHref, trusted, displayEpisodes]);
 
   // The set of episode numbers watched for THIS anime (cross-source), resolved
@@ -1195,7 +1195,7 @@ function titleFromSlug(href: string): string {
 }
 
 function sourceOfHref(href: string): SourceId {
-  if (isOfficialFallback(href)) return "iqiyi";
+  if (isOfficialFallback(href)) return "lookup";
   if (/anime3rb\.com/i.test(href)) return "anime3rb";
   if (isUp4Url(href)) return "anime4up";
   return "witanime";
@@ -1204,13 +1204,13 @@ function sourceOfHref(href: string): SourceId {
 function sourceLabel(source: SourceId): string {
   if (source === "anime4up") return "Anime4up";
   if (source === "anime3rb") return "Anime3rb";
-  if (source === "iqiyi") return "iQIYI";
+  if (source === "lookup") return "بحث عن سيرفر";
   return "WitAnime";
 }
 
 function sourceShortLabel(source: SourceId): string {
   if (source === "anime4up") return "4up";
   if (source === "anime3rb") return "3rb";
-  if (source === "iqiyi") return "iQIYI";
+  if (source === "lookup") return "بحث";
   return "wit";
 }

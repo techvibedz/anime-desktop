@@ -1,4 +1,4 @@
-import { isOfficialFallback, finalePlayer, trustedSources, mergeEpisodes } from "../lib/supplementalEpisodes";
+import { isOfficialFallback, trustedSources, mergeEpisodes } from "../lib/supplementalEpisodes";
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams, Link, useNavigate } from "react-router-dom";
@@ -198,7 +198,7 @@ export function WatchPage() {
   const epParam = Number(params.get("ep"));
   const localParam = params.get("local") || "";
   const isOffline = localParam.startsWith("pantoufa-file:");
-  const showFinale = !isOffline && isOfficialFallback(episodeUrl);
+  const nativeLookup = !isOffline && isOfficialFallback(episodeUrl);
   // Shared moment: start at this second (overrides saved progress) + who shared it.
   const momentTParam = params.get("t") || "";
   const momentSec = /^\d{1,5}$/.test(momentTParam) ? parseInt(momentTParam, 10) : null;
@@ -570,11 +570,6 @@ export function WatchPage() {
     setMeta({ episodeTitle: "", animeTitle: "" });
     setLoadingServers(true);
     setServerError(false);
-    if (!isOffline && isOfficialFallback(episodeUrl)) {
-      setMeta({ animeTitle: "Zi Jin: Yu Miao Fang", episodeTitle: "الحلقة 16" });
-      setLoadingServers(false);
-      return () => { serverDiscoveryGuardRef.current.next(); };
-    }
     if (isOffline) {
       const offline: ServerWithSource = {
         id: "offline",
@@ -1493,6 +1488,7 @@ export function WatchPage() {
           }
           if (r.success && r.data?.videoUrl) {
             const gotDirect = r.data.type === "hls" || r.data.type === "mp4";
+            if (nativeLookup && !gotDirect) { advanceToNext(); return; }
             // Expected a direct stream but got the iframe fallback → extraction
             // missed this round. Re-extract once before accepting the embed.
             if (!gotDirect && fastRetry && attempt < MAX_ATTEMPTS) {
@@ -1635,7 +1631,7 @@ export function WatchPage() {
     const budget = midWatch ? MAX_REEXTRACTS_MIDWATCH : MAX_REEXTRACTS_BEFORE_FALLBACK;
 
     if (reextractCount.current > budget) {
-      const shouldAdvance = midWatch || !embed || hasNativeAlternative();
+      const shouldAdvance = nativeLookup || midWatch || !embed || hasNativeAlternative();
       console.warn(
         `[player] ${reason}: re-extract budget exhausted (${reextractCount.current})${shouldAdvance ? " — switching server" : ", falling back to iframe"}`,
       );
@@ -3379,10 +3375,7 @@ export function WatchPage() {
         onMouseMove={showControls}
         onMouseLeave={() => { if (isPlaying && !holdControlsRef.current) setControlsVisible(false); }}
       >
-        {showFinale ? (
-          <iframe title="Zi Jin: Yu Miao Fang · الحلقة 16" src={finalePlayer}
-            className="h-full w-full border-0" allow="autoplay; encrypted-media; fullscreen" allowFullScreen />
-        ) : status === "playing" && resolved ? (
+        {status === "playing" && resolved ? (
           resolved.type === "iframe" || resolved.type === "dailymotion" ? (
             /* Iframe playback path.
              *
@@ -4161,7 +4154,7 @@ export function WatchPage() {
           <div className="flex h-full w-full flex-col items-center justify-center gap-3 text-text-muted">
             {serverError ? (
               <>
-                <p className="text-sm text-red-400">Failed to load video servers.</p>
+                <p className="text-sm text-red-400">{nativeLookup ? "لا يوجد سيرفر متاح للحلقة 16 حالياً" : "Failed to load video servers."}</p>
                 <button
                   onClick={() => setRetryServersNonce((n) => n + 1)}
                   className="rounded-full bg-accent hover:bg-accent-bright text-black font-bold text-xs px-4 py-2 transition"
@@ -4332,7 +4325,7 @@ export function WatchPage() {
       )}
 
       {/* Server picker */}
-      {showFinale ? <p className="text-sm text-text-secondary">iQIYI Animation · الحلقة 16 · ترجمة عربية</p> : <section className="space-y-2">
+      <section className="space-y-2">
         <div className="flex items-center justify-between gap-3">
           <h2 className="flex items-center gap-2 font-display text-sm font-bold uppercase tracking-wider text-text-secondary">
             {t.servers} ({sortedServers.length})
@@ -4395,7 +4388,7 @@ export function WatchPage() {
             })}
           </div>
         )}
-      </section>}
+      </section>
       </div>
 
       {/* Episode list sidebar — all episodes, selectable. Highlights the one

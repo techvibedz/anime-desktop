@@ -1340,6 +1340,17 @@ export type CompleteVideoServersOptions = {
 
 const completeVideoServerRequests = createRequestCache<CompleteVideoServersPayload>(30_000);
 
+// Progress fan-out for in-flight complete-server lookups. Reopening an episode
+// joins the request already running for it; without this, the progressive
+// candidates/partials only reached the screen that STARTED it (now closed), so
+// the reopened picker sat empty until the whole ~2-minute discovery finished.
+// Every subscriber gets each update, and a late joiner gets a replay.
+type ServerProgressHub = {
+  listeners: Set<{ onCandidates?: (p: CompleteVideoServersPayload) => void; onPartial?: (p: CompleteVideoServersPayload) => void }>;
+  history: { kind: "candidates" | "partial"; payload: CompleteVideoServersPayload }[];
+};
+const completeVideoServerHubs = new Map<string, ServerProgressHub>();
+
 function completePayload(
   servers: VideoServer[],
   metadata: Partial<CompleteVideoServersPayload["data"]> = {},
@@ -1364,6 +1375,9 @@ function completePayload(
 export function fetchCompleteVideoServers(
   options: CompleteVideoServersOptions,
 ): Promise<CompleteVideoServersPayload> {
+  const lookupOnly = isOfficialFallback(options.episodeUrl);
+  if (lookupOnly) options = { ...options, animeTitle: "Zi Jin: Yu Miao Fang", episodeNumber: 16,
+    url4up: undefined, url3rb: undefined, animeHref: undefined };
   options = { ...options, url4up: options.url4up ? canonicalUp4Url(options.url4up) : options.url4up };
   const episodeUrl = canonicalUp4Url(normalizeServerUrl(options.episodeUrl) || options.episodeUrl);
   const key = JSON.stringify([
@@ -1375,7 +1389,33 @@ export function fetchCompleteVideoServers(
     options.episodeNumber ?? "",
   ]);
 
-  return completeVideoServerRequests.run(key, async () => {
+  let hub = completeVideoServerHubs.get(key);
+  if (!hub) {
+    hub = { listeners: new Set(), history: [] };
+    completeVideoServerHubs.set(key, hub);
+  }
+  const progress = hub;
+  const listener = { onCandidates: options.onCandidates, onPartial: options.onPartial };
+  // Late joiner: replay what the running lookup already surfaced.
+  for (const { kind, payload } of progress.history) {
+    try {
+      if (kind === "candidates") listener.onCandidates?.(payload);
+      else listener.onPartial?.(payload);
+    } catch {}
+  }
+  progress.listeners.add(listener);
+  const broadcast = (kind: "candidates" | "partial", payload: CompleteVideoServersPayload) => {
+    if (lookupOnly && kind === "candidates") return;
+    progress.history.push({ kind, payload });
+    for (const l of progress.listeners) {
+      try {
+        if (kind === "candidates") l.onCandidates?.(payload);
+        else l.onPartial?.(payload);
+      } catch {}
+    }
+  };
+  const request = completeVideoServerRequests.run(key, async () => {
+
     const deadline = Date.now() + 90_000;
     // Mobile parity: mobile validates every warmed direct URL with a Range
     // probe before marking it playable (probeMediaUrl). Desktop did not, so a
@@ -1418,7 +1458,7 @@ export function fetchCompleteVideoServers(
         .catch(() => null);
     };
 
-    const primaryPromise: Promise<CompleteVideoServersPayload | null> = primaryIsA3rb
+    const primaryPromise: Promise<CompleteVideoServersPayload | null> = lookupOnly ? Promise.resolve(null) : primaryIsA3rb
       ? fetchAnime3rbServersByUrl(episodeUrl)
           .then((raw) => completePayload(raw.map((server) => ({ ...server, source: "anime3rb" })), {
             episodeTitle: episodeNumber != null ? `الحلقة ${episodeNumber}` : "",
@@ -1492,7 +1532,7 @@ export function fetchCompleteVideoServers(
           extraction,
           25_000, { success: false, error: "Timed out" } as ResolvePayload,
         ).catch(() => null);
-        if (!result?.success || result.data.type === "iframe" || !validateMediaUrl(result.data.videoUrl, server.provider)) {
+        if (!result?.success || result.data.type === "iframe" || (lookupOnly && !["mp4", "hls"].includes(result.data.type)) || !validateMediaUrl(result.data.videoUrl, server.provider)) {
           // Keep manual selection available, but rank failed native choices last.
           if (!resolveCache.has(server.iframeUrl)) recordUnresponsive(server.iframeUrl);
           return null;
@@ -1525,7 +1565,7 @@ export function fetchCompleteVideoServers(
         warming.add(server.iframeUrl);
         void checkOnce(server).then((result) => {
           if (!result) return;
-          options.onPartial?.(completePayload([{ ...server, videoUrl: result.data.videoUrl }], {
+          broadcast("partial", completePayload([{ ...server, videoUrl: result.data.videoUrl }], {
             animeTitle: resolvedTitle, animeHref: options.animeHref || "", episodeTitle: base?.data.episodeTitle || "",
           }));
           // Reachable isn't playable: measure what the link really delivers so
@@ -1533,7 +1573,7 @@ export function fetchCompleteVideoServers(
           void measureServerSpeed(server, result.data.videoUrl, result.data.type);
         }).catch(() => {});
       }
-      options.onCandidates?.(completePayload(servers, {
+      broadcast("candidates", completePayload(servers, {
         episodeTitle: base?.data.episodeTitle || (episodeNumber != null ? `الحلقة ${episodeNumber}` : ""),
         animeTitle: resolvedTitle || base?.data.animeTitle || "",
         animeHref: options.animeHref || base?.data.animeHref || "",
@@ -1646,7 +1686,7 @@ export function fetchCompleteVideoServers(
       const signature = serverCandidateSignature(ready);
       if (!ready.length || signature === lastPlayableSignature) return;
       lastPlayableSignature = signature;
-      options.onPartial?.(completePayload(ready, {
+      broadcast("partial", completePayload(ready, {
         episodeTitle: primary?.data.episodeTitle || up4?.data.episodeTitle || (episodeNumber != null ? `الحلقة ${episodeNumber}` : ""),
         animeTitle: resolvedTitle,
         animeHref: options.animeHref || "",
@@ -1676,7 +1716,7 @@ export function fetchCompleteVideoServers(
       const hit = playable.get(candidate.iframeUrl);
       return hit ? [hit] : [];
     });
-    const servers = mergePlayableServers(mergeVideoServers([candidates, ...discovered.values()]), directServers);
+    const servers = lookupOnly ? directServers : mergePlayableServers(mergeVideoServers([candidates, ...discovered.values()]), directServers);
     return completePayload(servers, {
       episodeTitle: primary?.data.episodeTitle || up4?.data.episodeTitle || (episodeNumber != null ? `الحلقة ${episodeNumber}` : ""),
       animeTitle: resolvedTitle,
@@ -1688,6 +1728,14 @@ export function fetchCompleteVideoServers(
     force: !!options.force,
     valid: (payload) => payload.data.servers.length > 0,
   });
+  const release = () => {
+    progress.listeners.delete(listener);
+    if (progress.listeners.size === 0 && completeVideoServerHubs.get(key) === progress) {
+      completeVideoServerHubs.delete(key);
+    }
+  };
+  request.then(release, release);
+  return request;
 }
 
 /* ── downloads ──────────────────────────────────
@@ -1891,6 +1939,7 @@ export function invalidateResolveCache(iframeUrl: string) { resolveCache.delete(
 export function invalidateNetworkCaches(): void {
   serversCache.clear();
   completeVideoServerRequests.clear();
+  completeVideoServerHubs.clear();
   resolveCache.clear();
   a3rbServersMem.clear();
   a3rbBridgeTried.clear();
