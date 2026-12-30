@@ -52,6 +52,7 @@ export function createGenerationGuard() {
 export function episodeNumberFromUrl(raw: string): number | null {
   let decoded = raw;
   try { decoded = decodeURIComponent(raw); } catch {}
+  if (decoded === "https://www.youtube.com/embed/C4EgSpv93AY") return 16;
   if (/^https:\/\/osnplus\.com\/ar\/episode\/episode-16-77366\/?$/.test(decoded)) return 16;
   const match = decoded.match(/الحلقة[\s_-]*(\d+)/) || decoded.match(/\/(?:episode|watch)\/[^/]+\/(\d+)(?:\/|$)/i);
   return match ? parseInt(match[1], 10) : null;

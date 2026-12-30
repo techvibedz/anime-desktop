@@ -6,7 +6,7 @@ const helper = {};
 new Function("exports", ts.transpileModule(fs.readFileSync(file, "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText)(helper);
-const { mergeEpisodes, trustedSources, supplementEpisodes, witRows, osnFinale } = helper;
+const { mergeEpisodes, trustedSources, supplementEpisodes, witRows, finaleHref, finalePlayer, isOfficialFallback } = helper;
 const title = "Example Show 2nd Season";
 const page = "https://witanime.site/anime/example-show-2nd-season";
 const anchor = [3, 1].map(number => ({ number, href: page + "/" + number }));
@@ -28,7 +28,17 @@ assert.deepEqual(trustedSources(anchor, [], list, "Example Show Season 1").a3rb,
 assert.ok(!numbers(trustedSources(anchor, [], list.map(e => ({...e, inferred: true})), title).a3rb).includes(4));
 const zi = {title: "Zi Jin: Yu Miao Fang", episodes: anchor};
 const official = supplementEpisodes(zi);
-assert.equal(official.episodes[0].href, osnFinale);
+assert.equal(official.episodes[0].href, finaleHref);
+const player = new URL(finalePlayer);
+assert.equal(player.origin, "https://www.youtube.com");
+assert.equal(player.pathname, "/embed/C4EgSpv93AY");
+assert.equal(player.searchParams.get("start"), "13885");
+assert.equal(player.searchParams.get("cc_lang_pref"), "ar");
+assert.equal(player.searchParams.get("cc_load_policy"), "1");
+assert(isOfficialFallback(finaleHref));
+assert(isOfficialFallback("https://osnplus.com/ar/episode/episode-16-77366"));
+assert(isOfficialFallback("https://tuktukcinemas.com/zi-jin-yu-miao-fang-s01-e16-last/"));
+assert(!isOfficialFallback("https://www.youtube.com/embed/other"));
 assert.equal(supplementEpisodes({...zi, title: "Zi Jin: Yu Miao Fang 2"}).episodes.length, 2);
 assert.equal(mergeEpisodes(official, [{number:16, href:"native"}]).episodes[0].href, "native");
 const html = [1,2,3,4,4].map(n => '<a href="/watch/example-show-2nd-season/' + n + '">').join("") +

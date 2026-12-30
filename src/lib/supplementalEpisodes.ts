@@ -1,11 +1,15 @@
 import type { AnimeDetail, Episode } from "./api";
 
-// The former release used a different link. Old history items must never
-// reopen that provider. Only these exact URLs can offer the external option.
-export const osnFinale = "https://osnplus.com/ar/episode/episode-16-77366";
+// iQIYI Animation publishes the complete season in a single video. Use the
+// official player at the finale transition with its Arabic track enabled.
+export const finaleHref = "https://www.youtube.com/embed/C4EgSpv93AY";
+export const finalePlayer = finaleHref + "?start=13885&cc_load_policy=1&cc_lang_pref=ar&hl=ar&playsinline=1&rel=0&autoplay=1";
+
 export function isOfficialFallback(url?: string | null) {
+  // Recognize old history entries locally. Never navigate to these old links.
   const value = url?.replace(/\/$/, "");
-  return value === osnFinale || value === "https://tuktukcinemas.com/zi-jin-yu-miao-fang-s01-e16-last";
+  return value === finaleHref || value === "https://osnplus.com/ar/episode/episode-16-77366" ||
+    value === "https://tuktukcinemas.com/zi-jin-yu-miao-fang-s01-e16-last";
 }
 
 function identity(value: string) {
@@ -97,7 +101,7 @@ export function supplementEpisodes<T extends AnimeDetail>(detail: T, animeUrl = 
     const matching = trustedSources(detail.episodes, [], rows, detail.title).a3rb;
     const next = mergeEpisodes(detail, matching);
     if (key !== "zi jin yu miao fang" || next.episodes.some(e => e.number === 16 && e.href)) return next;
-    return mergeEpisodes(next, [{ number: 16, title: "الحلقة 16", type: "OSN+", screenshot: "", href: osnFinale }]);
+    return mergeEpisodes(next, [{ number: 16, title: "الحلقة 16", type: "iQIYI", screenshot: "", href: finaleHref }]);
   };
   const initial = fill(entry.rows);
   if (load && notify && !/witanime\./i.test(animeUrl) && (force || entry.until < Date.now())) {

@@ -4040,6 +4040,19 @@ app.whenReady().then(() => {
         callback({ requestHeaders: details.requestHeaders });
         return;
       }
+      // A packaged file:// frame has no referrer. Identify Pantoufa to the
+      // official embed using the installed app ID, leaving player requests alone.
+      const playerUrl = new URL(details.url);
+      if (rt === "subFrame" && playerUrl.origin === "https://www.youtube.com" &&
+          playerUrl.pathname === "/embed/C4EgSpv93AY") {
+        const headers = details.requestHeaders;
+        for (const key of Object.keys(headers)) if (key.toLowerCase() === "referer") delete headers[key];
+        headers.Referer = "https://com.pantoufa.desktop/";
+        return callback({ requestHeaders: headers });
+      }
+      if (/(^|\.)(youtube\.com|googlevideo\.com|ytimg\.com)$/.test(playerUrl.hostname)) {
+        return callback({ requestHeaders: details.requestHeaders });
+      }
       // Verification requests need the browser's own Origin and Referer.
       if (new URL(details.url).hostname === "challenges.cloudflare.com") {
         callback({ requestHeaders: details.requestHeaders });

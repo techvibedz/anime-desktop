@@ -1,4 +1,4 @@
-import { isOfficialFallback, osnFinale, trustedSources, mergeEpisodes } from "../lib/supplementalEpisodes";
+import { isOfficialFallback, finalePlayer, trustedSources, mergeEpisodes } from "../lib/supplementalEpisodes";
 import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useParams, useSearchParams, Link, useNavigate } from "react-router-dom";
@@ -198,6 +198,7 @@ export function WatchPage() {
   const epParam = Number(params.get("ep"));
   const localParam = params.get("local") || "";
   const isOffline = localParam.startsWith("pantoufa-file:");
+  const showFinale = !isOffline && isOfficialFallback(episodeUrl);
   // Shared moment: start at this second (overrides saved progress) + who shared it.
   const momentTParam = params.get("t") || "";
   const momentSec = /^\d{1,5}$/.test(momentTParam) ? parseInt(momentTParam, 10) : null;
@@ -569,6 +570,11 @@ export function WatchPage() {
     setMeta({ episodeTitle: "", animeTitle: "" });
     setLoadingServers(true);
     setServerError(false);
+    if (!isOffline && isOfficialFallback(episodeUrl)) {
+      setMeta({ animeTitle: "Zi Jin: Yu Miao Fang", episodeTitle: "الحلقة 16" });
+      setLoadingServers(false);
+      return () => { serverDiscoveryGuardRef.current.next(); };
+    }
     if (isOffline) {
       const offline: ServerWithSource = {
         id: "offline",
@@ -3373,14 +3379,9 @@ export function WatchPage() {
         onMouseMove={showControls}
         onMouseLeave={() => { if (isPlaying && !holdControlsRef.current) setControlsVisible(false); }}
       >
-        {isOfficialFallback(episodeUrl) && !isOffline && (!sortedServers.length || allBroken) ? (
-          <div dir="rtl" className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
-            <h2 className="text-lg font-bold">الحلقة 16 · Zi Jin: Yu Miao Fang</h2>
-            <p className="text-sm text-text-muted">تُفتح الحلقة على موقع OSN+ وقد تحتاج إلى اشتراك حسب بلدك.</p>
-            <button onClick={() => void window.pantoufa.openExternal(osnFinale)}
-              className="rounded-full bg-accent px-6 py-3 font-bold text-black">مشاهدة على <bdi>OSN+ ↗</bdi></button>
-            {loadingServers && <p className="text-xs text-text-muted">{t.loadingServers}</p>}
-          </div>
+        {showFinale ? (
+          <iframe title="Zi Jin: Yu Miao Fang · الحلقة 16" src={finalePlayer}
+            className="h-full w-full border-0" allow="autoplay; encrypted-media; fullscreen" allowFullScreen />
         ) : status === "playing" && resolved ? (
           resolved.type === "iframe" || resolved.type === "dailymotion" ? (
             /* Iframe playback path.
@@ -4331,7 +4332,7 @@ export function WatchPage() {
       )}
 
       {/* Server picker */}
-      <section className="space-y-2">
+      {showFinale ? <p className="text-sm text-text-secondary">iQIYI Animation · الحلقة 16 · ترجمة عربية</p> : <section className="space-y-2">
         <div className="flex items-center justify-between gap-3">
           <h2 className="flex items-center gap-2 font-display text-sm font-bold uppercase tracking-wider text-text-secondary">
             {t.servers} ({sortedServers.length})
@@ -4394,7 +4395,7 @@ export function WatchPage() {
             })}
           </div>
         )}
-      </section>
+      </section>}
       </div>
 
       {/* Episode list sidebar — all episodes, selectable. Highlights the one
